@@ -33,20 +33,23 @@ export async function getMonthlyReport(
     date: m.scheduledDate,
     mealType: m.mealType,
     status: m.status,
+    quantity: m.quantity,
     menu: m.menu,
-    note: m.transferredTo ? `Transferred to ${m.transferredTo}` : m.transferredFrom ? `Transferred from ${m.transferredFrom}` : undefined,
+    note: m.transferredTo ? `Transferred to ${m.transferredTo}` : m.transferredFrom ? `Transferred from ${m.transferredFrom}` : (m.quantity && m.quantity > 1 ? `${m.quantity}x delivered` : undefined),
   })).sort((a, b) => a.date.localeCompare(b.date));
 
   const balance = getSubscriptionBalance(sub);
 
   const isDinner = sub.mealType === 'dinner' || sub.basePlan === 'dinner';
   const isLunch = sub.mealType === 'lunch' || sub.basePlan === 'lunch';
-  const isComplete = sub.mealType === 'both' || sub.basePlan === 'complete' || (!isDinner && !isLunch);
-  const hasBreakfast = sub.hasBreakfastAddon || sub.planName?.toLowerCase().includes('breakfast') || false;
+  const isComplete = sub.mealType === 'both' || sub.basePlan === 'complete' || sub.basePlan === 'lunch_and_dinner' || sub.basePlan === 'full' || (!isDinner && !isLunch);
+  const hasBreakfast = sub.hasBreakfastAddon || sub.basePlan === 'full' || sub.planName?.toLowerCase().includes('breakfast') || false;
 
   const bMeals = monthMeals.filter(m => m.mealType === 'breakfast');
   const lMeals = monthMeals.filter(m => m.mealType === 'lunch');
   const dMeals = monthMeals.filter(m => m.mealType === 'dinner');
+  const sumDelivered = (arr: MealSchedule[]) =>
+    arr.filter(m => m.status === 'delivered' || m.status === 'consumed').reduce((acc, m) => acc + (m.quantity ?? 1), 0);
 
   const report: MonthlyMealReport = {
     year,
@@ -66,7 +69,7 @@ export async function getMonthlyReport(
     report.breakfast = {
       scheduled: bMeals.length,
       total: sub.breakfastTotalMeals ?? 26,
-      consumed: bMeals.filter(m => m.status === 'delivered' || m.status === 'consumed').length,
+      consumed: sumDelivered(bMeals),
       skipped: bMeals.filter(m => m.status === 'skipped').length,
       transferred: bMeals.filter(m => m.status === 'transferred').length,
       remaining: balance.breakfast?.remaining ?? 26,
@@ -77,7 +80,7 @@ export async function getMonthlyReport(
     report.lunch = {
       scheduled: lMeals.length,
       total: sub.lunchTotalMeals ?? 26,
-      consumed: lMeals.filter(m => m.status === 'delivered' || m.status === 'consumed').length,
+      consumed: sumDelivered(lMeals) + (isLunch && !isComplete ? sumDelivered(dMeals) : 0),
       skipped: lMeals.filter(m => m.status === 'skipped').length,
       transferred: lMeals.filter(m => m.status === 'transferred').length,
       remaining: balance.lunch?.remaining ?? 26,
@@ -88,7 +91,7 @@ export async function getMonthlyReport(
     report.dinner = {
       scheduled: dMeals.length,
       total: sub.dinnerTotalMeals ?? 30,
-      consumed: dMeals.filter(m => m.status === 'delivered' || m.status === 'consumed').length,
+      consumed: sumDelivered(dMeals) + (isDinner && !isComplete ? sumDelivered(lMeals) : 0),
       skipped: dMeals.filter(m => m.status === 'skipped').length,
       transferred: dMeals.filter(m => m.status === 'transferred').length,
       remaining: balance.dinner?.remaining ?? 30,

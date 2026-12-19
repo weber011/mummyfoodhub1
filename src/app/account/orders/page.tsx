@@ -20,12 +20,17 @@ export default function OrdersPage() {
 
   useEffect(() => {
     if (user) {
-      fetch("/api/orders")
-        .then(res => res.json())
-        .then(data => {
-          if (data.orders) setOrders(data.orders);
-        })
-        .finally(() => setLoading(false));
+      const load = () => {
+        fetch("/api/orders", { cache: "no-store" })
+          .then(res => res.json())
+          .then(data => {
+            if (data.orders) setOrders(data.orders);
+          })
+          .finally(() => setLoading(false));
+      };
+      load();
+      const interval = setInterval(load, 15000);
+      return () => clearInterval(interval);
     }
   }, [user]);
 

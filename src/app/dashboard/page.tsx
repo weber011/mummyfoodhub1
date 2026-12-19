@@ -18,6 +18,7 @@ type CategorySummary = {
   skipped: number;
   transferred: number;
   remaining: number;
+  shiftedUsed?: number;
 };
 
 type DashboardData = {
@@ -65,6 +66,7 @@ type DashboardData = {
     scheduledDate: string;
     menu?: string;
     status: "upcoming" | "scheduled" | "available" | "delivered" | "consumed" | "skipped" | "transferred" | "missed" | "expired";
+    quantity?: number;
     transferredTo?: string;
     transferredFrom?: string;
     deliveryPreference?: "doorstep" | "gate";
@@ -145,7 +147,7 @@ export default function CustomerDashboardPage() {
     else setRefreshing(true);
 
     try {
-      const res = await fetch("/api/dashboard");
+      const res = await fetch("/api/dashboard", { cache: "no-store" });
       if (res.status === 401) {
         router.push("/login");
         return;
@@ -320,7 +322,7 @@ export default function CustomerDashboardPage() {
     <div className="min-h-screen bg-brand-bg pt-24 pb-20 px-4 sm:px-6 lg:px-8">
       <div className="max-w-6xl mx-auto space-y-8">
         
-        {/* ── LOYALTY 5TH MEAL REWARD BANNER ── */}
+        {/* ── LOYALTY 4-DAY STREAK REWARD BANNER ── */}
         {data?.loyalty?.rewardAvailable && (
           <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-primary text-white rounded-3xl p-6 sm:p-7 shadow-lg flex flex-col md:flex-row items-center justify-between gap-4 border border-white/20 animate-in fade-in">
             <div className="flex items-center gap-4 text-center md:text-left">
@@ -328,9 +330,9 @@ export default function CustomerDashboardPage() {
                 🎉
               </div>
               <div>
-                <h3 className="text-xl font-heading font-black">5th Meal Reward Unlocked!</h3>
+                <h3 className="text-xl font-heading font-black">4-Day Streak Reward Unlocked!</h3>
                 <p className="text-sm text-white/90 font-subheading mt-0.5">
-                  Congratulations! You&apos;ve completed 4 qualifying meals. Get <strong>15% OFF + FREE DELIVERY</strong> on your 5th meal.
+                  Congratulations! You&apos;ve ordered 4 consecutive days in a row. Get <strong>15% OFF + FREE DELIVERY</strong> on your next meal.
                 </p>
               </div>
             </div>
@@ -474,6 +476,11 @@ export default function CustomerDashboardPage() {
                     <p className="text-base font-black text-green-700 mt-0.5">{balance.lunch.remaining}</p>
                   </div>
                 </div>
+                {balance.lunch.shiftedUsed && balance.lunch.shiftedUsed > 0 ? (
+                  <p className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-3 py-1.5 rounded-xl border border-purple-200">
+                    🔄 Includes {balance.lunch.shiftedUsed} shifted meal(s) taken at Dinner
+                  </p>
+                ) : null}
               </div>
             )}
 
@@ -513,6 +520,11 @@ export default function CustomerDashboardPage() {
                     <p className="text-base font-black text-green-700 mt-0.5">{balance.dinner.remaining}</p>
                   </div>
                 </div>
+                {balance.dinner.shiftedUsed && balance.dinner.shiftedUsed > 0 ? (
+                  <p className="text-[11px] font-semibold text-purple-700 bg-purple-50 px-3 py-1.5 rounded-xl border border-purple-200">
+                    🔄 Includes {balance.dinner.shiftedUsed} shifted meal(s) taken at Lunch
+                  </p>
+                ) : null}
               </div>
             )}
 
@@ -607,7 +619,7 @@ export default function CustomerDashboardPage() {
                   <div>
                     {currentTabMeal?.status === "delivered" || currentTabMeal?.status === "consumed" ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-green-100 text-green-800 text-xs font-bold rounded-full">
-                        🟢 Delivered
+                        🟢 Delivered{currentTabMeal.quantity && currentTabMeal.quantity > 1 ? ` (${currentTabMeal.quantity}×)` : ""}
                       </span>
                     ) : currentTabMeal?.status === "skipped" ? (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 text-amber-800 text-xs font-bold rounded-full">
@@ -651,6 +663,16 @@ export default function CustomerDashboardPage() {
                   <p className="text-xs text-muted-foreground">
                     Cooked with minimal oil and homemade masalas for daily healthy digestion.
                   </p>
+                  {activeMealTab !== "breakfast" && (
+                    <div className="pt-1">
+                      <Link
+                        href={`/select-thali?meal=${activeMealTab}`}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
+                      >
+                        🍛 Choose what sabjis &amp; items you want in today&apos;s {activeMealTab} thali →
+                      </Link>
+                    </div>
+                  )}
                 </div>
 
                 {/* DELIVERY PREFERENCE INFO */}

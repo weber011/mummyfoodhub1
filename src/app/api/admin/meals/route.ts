@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/session';
 import { getMealsByDate, updateMeal, getMealById, generateDailyMeals } from '@/lib/meals';
 import { getIstDateString } from '@/lib/settings';
 import { redisGet, redisSet } from '@/lib/redis';
@@ -7,15 +6,17 @@ import type { UserSubscription, MealStatus } from '@/lib/types';
 import { sendDeliveryNotificationEmail } from '@/lib/email';
 import { createNotification } from '@/lib/notifications';
 import { getUserById } from '@/lib/auth';
-import { getAllSubscriptions } from '@/lib/subscriptions';
+import { getAllSubscriptions, setDailyMealDeliveryCount } from '@/lib/subscriptions';
+import { isAuthorizedAdmin } from '@/lib/admin-auth';
+
+export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/admin/meals?date=YYYY-MM-DD&mealType=lunch|dinner|breakfast&status=...
  */
 export async function GET(req: NextRequest) {
   try {
-    const session = await getSessionFromRequest(req);
-    if (!session || session.role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return NextResponse.json({ error: 'Unauthorized admin access.' }, { status: 403 });
     }
 
@@ -84,13 +85,12 @@ export async function GET(req: NextRequest) {
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const session = await getSessionFromRequest(req);
-    if (!session || session.role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return NextResponse.json({ error: 'Unauthorized admin access.' }, { status: 403 });
     }
 
     const body = await req.json();
-    const { mealId, status, deliveryStatus, notifyCustomer } = body;
+    const { mealId, status, deliveryStatus, notifyCustomer, quantity } = body;
 
     if (!mealId || !status) {
       return NextResponse.json({ error: 'mealId and status are required.' }, { status: 400 });
@@ -102,41 +102,52 @@ export async function PATCH(req: NextRequest) {
     }
 
     const prevStatus = existingMeal.status;
-    const updated = await updateMeal(mealId, {
-      status,
-      deliveryStatus: deliveryStatus || (status === 'delivered' ? 'delivered' : existingMeal.deliveryStatus),
-    });
+    let updated = existingMeal;
 
-    // If marked delivered and previously wasn't, increment usedMeals on subscription
-    if ((status === 'delivered' || status === 'consumed') && prevStatus !== 'delivered' && prevStatus !== 'consumed') {
-      const sub = await redisGet<UserSubscription>(`subscription:${existingMeal.subscriptionId}`);
-      if (sub) {
-        const isLunch = existingMeal.mealType === 'lunch';
-        const isDinner = existingMeal.mealType === 'dinner';
-        const isBreakfast = existingMeal.mealType === 'breakfast';
-
-        await redisSet(`subscription:${sub.id}`, {
-          ...sub,
-          usedMeals: (sub.usedMeals ?? 0) + 1,
-          lunchUsedMeals: isLunch ? (sub.lunchUsedMeals ?? 0) + 1 : sub.lunchUsedMeals,
-          dinnerUsedMeals: isDinner ? (sub.dinnerUsedMeals ?? 0) + 1 : sub.dinnerUsedMeals,
-          breakfastUsedMeals: isBreakfast ? (sub.breakfastUsedMeals ?? 0) + 1 : sub.breakfastUsedMeals,
+    // If marked delivered / consumed, use canonical setDailyMealDeliveryCount so dailyDeliveryMap stays in sync
+    if (status === 'delivered' || status === 'consumed') {
+      const targetQty = Math.max(1, Number(quantity ?? existingMeal.quantity ?? 1));
+      await setDailyMealDeliveryCount({
+        subscriptionId: existingMeal.subscriptionId,
+        userId: existingMeal.userId,
+        date: existingMeal.scheduledDate,
+        mealType: existingMeal.mealType,
+        count: targetQty,
+      });
+      updated = (await getMealById(mealId)) || existingMeal;
+    } else {
+      // If reverting from delivered to skipped/missed, decrement dailyDeliveryMap slot back to 0
+      if (prevStatus === 'delivered' || prevStatus === 'consumed') {
+        await setDailyMealDeliveryCount({
+          subscriptionId: existingMeal.subscriptionId,
+          userId: existingMeal.userId,
+          date: existingMeal.scheduledDate,
+          mealType: existingMeal.mealType,
+          count: 0,
         });
       }
-    } else if (status === 'skipped' && prevStatus !== 'skipped') {
-      const sub = await redisGet<UserSubscription>(`subscription:${existingMeal.subscriptionId}`);
-      if (sub) {
-        const isLunch = existingMeal.mealType === 'lunch';
-        const isDinner = existingMeal.mealType === 'dinner';
-        const isBreakfast = existingMeal.mealType === 'breakfast';
 
-        await redisSet(`subscription:${sub.id}`, {
-          ...sub,
-          skippedMeals: (sub.skippedMeals ?? 0) + 1,
-          lunchSkippedMeals: isLunch ? (sub.lunchSkippedMeals ?? 0) + 1 : sub.lunchSkippedMeals,
-          dinnerSkippedMeals: isDinner ? (sub.dinnerSkippedMeals ?? 0) + 1 : sub.dinnerSkippedMeals,
-          breakfastSkippedMeals: isBreakfast ? (sub.breakfastSkippedMeals ?? 0) + 1 : sub.breakfastSkippedMeals,
-        });
+      updated =
+        (await updateMeal(mealId, {
+          status,
+          deliveryStatus: deliveryStatus || existingMeal.deliveryStatus,
+        })) || existingMeal;
+
+      if (status === 'skipped' && prevStatus !== 'skipped') {
+        const sub = await redisGet<UserSubscription>(`subscription:${existingMeal.subscriptionId}`);
+        if (sub) {
+          const isLunch = existingMeal.mealType === 'lunch';
+          const isDinner = existingMeal.mealType === 'dinner';
+          const isBreakfast = existingMeal.mealType === 'breakfast';
+
+          await redisSet(`subscription:${sub.id}`, {
+            ...sub,
+            skippedMeals: (sub.skippedMeals ?? 0) + 1,
+            lunchSkippedMeals: isLunch ? (sub.lunchSkippedMeals ?? 0) + 1 : sub.lunchSkippedMeals,
+            dinnerSkippedMeals: isDinner ? (sub.dinnerSkippedMeals ?? 0) + 1 : sub.dinnerSkippedMeals,
+            breakfastSkippedMeals: isBreakfast ? (sub.breakfastSkippedMeals ?? 0) + 1 : sub.breakfastSkippedMeals,
+          });
+        }
       }
     }
 

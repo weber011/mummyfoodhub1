@@ -36,9 +36,9 @@ export type LegacyOrderStatus = OrderStatus | 'placed';
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   pending: 'Pending Approval',
-  confirmed: 'Confirmed',
-  preparing: 'Preparing',
-  out_for_delivery: 'Out for Delivery',
+  confirmed: 'Order Confirmed',
+  preparing: 'Food is Preparing',
+  out_for_delivery: 'Food is Out for Delivery',
   delivered: 'Delivered',
   cancelled: 'Cancelled',
 };
@@ -77,6 +77,13 @@ export type Order = {
   customFields?: Record<string, any>;
   utr?: string;
   idempotencyKey?: string;
+  location?: {
+    lat: number;
+    lng: number;
+    distanceKm?: number;
+    mapsUrl?: string;
+  };
+  whatsappUrl?: string;
   // Timestamps
   createdAt: string;
   updatedAt: string;
@@ -132,6 +139,8 @@ export type SubscriptionRequest = {
   breakfastDelivery?: MealDeliveryAddress;
   lunchDelivery?: MealDeliveryAddress;
   dinnerDelivery?: MealDeliveryAddress;
+  // Per-date meal delivery counts (YYYY-MM-DD -> { breakfast, lunch, dinner })
+  dailyDeliveryMap?: Record<string, { breakfast?: number; lunch?: number; dinner?: number }>;
 };
 
 export type DeliveryStatus = 'delivered' | 'skipped' | 'issue' | 'pending';
@@ -142,6 +151,7 @@ export type SubscriptionDelivery = {
   userId: string;
   date: string;            // YYYY-MM-DD
   mealType?: 'breakfast' | 'lunch' | 'dinner' | 'all';
+  quantity?: number;       // number of meals delivered in this slot (default 1)
   status: DeliveryStatus;
   notes?: string;
   notifyCustomer?: boolean;
@@ -258,6 +268,8 @@ export type UserSubscription = {
   breakfastDelivery?: MealDeliveryAddress;
   lunchDelivery?: MealDeliveryAddress;
   dinnerDelivery?: MealDeliveryAddress;
+  // Per-date meal delivery counts (YYYY-MM-DD -> { breakfast, lunch, dinner })
+  dailyDeliveryMap?: Record<string, { breakfast?: number; lunch?: number; dinner?: number }>;
 };
 
 // ── Meal Schedule & Shifting ───────────────────────────────────────
@@ -318,6 +330,7 @@ export type MealSchedule = {
   deliveryPreference?: 'doorstep' | 'gate';
   deliveryAddress?: string;
   deliveryInstructions?: string;
+  quantity?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -353,11 +366,13 @@ export type MealTransfer = {
 export type LoyaltyRecord = {
   customerId: string;
   email: string;              // Normalized lowercase
-  qualifyingMealCount: number;// 0 to 4
-  rewardAvailable: boolean;   // true when count reaches 4
+  qualifyingMealCount: number;// Current streak of consecutive order days (0 to 4)
+  rewardAvailable: boolean;   // true when 4 consecutive days reached
   rewardRedeemed: boolean;
   rewardCycle: number;        // Cycle 1, 2, 3...
-  lastQualifiedOrder?: string;// ISO timestamp / orderNumber
+  lastQualifiedOrder?: string;// Order ID of last qualifying order
+  lastOrderDate?: string;     // YYYY-MM-DD (IST) of last qualifying order day
+  streakHistory?: string[];   // Array of YYYY-MM-DD dates in the active consecutive streak
   totalRewardsRedeemed: number;
   updatedAt: string;
 };
@@ -370,6 +385,7 @@ export type CategoryMealSummary = {
   skipped: number;
   transferred: number;
   remaining: number;
+  shiftedUsed?: number;
 };
 
 // ── Subscription Balance ────────────────────────────────────────────
@@ -413,8 +429,25 @@ export type MealDayReport = {
   date: string;             // YYYY-MM-DD
   mealType: MealType;
   status: MealStatus;
+  quantity?: number;
   menu?: string;
   note?: string;
+};
+
+export type ThaliSelection = {
+  id: string;
+  date: string;             // YYYY-MM-DD (IST)
+  mealType: 'lunch' | 'dinner';
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  userId?: string;
+  thaliTitle: string;
+  selectedSabjis: string[];
+  breadOrRice?: string;
+  extras?: string[];
+  notes?: string;
+  createdAt: string;
 };
 
 // ── Notifications ─────────────────────────────────────────────────

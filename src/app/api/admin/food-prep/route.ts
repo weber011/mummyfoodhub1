@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/session';
 import { getFoodPrepReport } from '@/lib/reports';
 import { getIstDateString } from '@/lib/settings';
+import { isAuthorizedAdmin } from '@/lib/admin-auth';
+
+export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/admin/food-prep?date=YYYY-MM-DD
@@ -9,8 +11,7 @@ import { getIstDateString } from '@/lib/settings';
  */
 export async function GET(req: NextRequest) {
   try {
-    const session = await getSessionFromRequest(req);
-    if (!session || session.role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return NextResponse.json({ error: 'Unauthorized admin access.' }, { status: 403 });
     }
 

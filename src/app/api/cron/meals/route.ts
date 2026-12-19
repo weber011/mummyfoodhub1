@@ -25,9 +25,21 @@ export async function GET(req: NextRequest) {
     const today = getIstDateString();
     const settings = await getAdminSettings();
 
-    // 1. Get site data for daily menu
+    // 1. Get site data for daily lunch/dinner menu
     const siteData = await redisGet<any>('siteData');
-    const dailyMenu = siteData?.dailyMenu?.description || siteData?.dailyMenu?.title || 'Dal + Seasonal Sabji + 4 Butter Roti + Rice + Salad';
+    const todayItems: any[] = Array.isArray(siteData?.todayMenu) ? siteData.todayMenu : [];
+    const buildMealSummary = (type: 'lunch' | 'dinner') => {
+      const matched = todayItems.filter(
+        (i) => !i.disabled && `${i.id || ''} ${i.title || ''} ${i.badge || ''}`.toLowerCase().includes(type)
+      );
+      if (matched.length === 0) return 'Dal + Seasonal Sabji + 4 Butter Roti + Rice + Salad';
+      return matched
+        .map((i) => `${i.title}${Array.isArray(i.sabjiOptions) && i.sabjiOptions.length ? ` (${i.sabjiOptions.join(', ')})` : ''}`)
+        .join(' | ');
+    };
+    const lunchDailyMenu = buildMealSummary('lunch');
+    const dinnerDailyMenu = buildMealSummary('dinner');
+    const dailyMenu = lunchDailyMenu;
 
     // 2. Fetch all active subscriptions
     const allSubs = await getAllSubscriptions();
@@ -94,12 +106,13 @@ export async function GET(req: NextRequest) {
       const remaining = (sub.totalMeals ?? 0) - (sub.usedMeals ?? 0);
       if (remaining > 0 && diffDays >= 0) {
         const mealType = sub.mealType === 'dinner' ? 'dinner' : 'lunch';
+        const menuForSlot = mealType === 'dinner' ? dinnerDailyMenu : lunchDailyMenu;
         const cutoffTime = mealType === 'dinner' ? settings.dinnerSkipCutoff : settings.lunchSkipCutoff;
         const expectedTime = mealType === 'dinner' ? formatCutoffTime(settings.dinnerTime) : formatCutoffTime(settings.lunchTime);
 
         sendMealReminderEmail(user.email, user.name, {
           mealType,
-          menu: dailyMenu,
+          menu: menuForSlot,
           deliveryPreference: sub.deliveryPreference || 'gate',
           expectedTime,
           cutoffTime,
@@ -110,7 +123,7 @@ export async function GET(req: NextRequest) {
           user.id,
           'meal_reminder',
           `Today's ${mealType === 'dinner' ? 'Dinner' : 'Lunch'} is Scheduled 🍱`,
-          `Menu: ${dailyMenu}. Skip cutoff is ${formatCutoffTime(cutoffTime)}.`
+          `Menu: ${menuForSlot}. Skip cutoff is ${formatCutoffTime(cutoffTime)}.`
         ).catch(console.error);
 
         remindersSent++;

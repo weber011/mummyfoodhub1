@@ -1,33 +1,40 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
-import { Loader2, CheckCircle, ArrowRight, Package } from "lucide-react";
+import { Loader2, CheckCircle, ArrowRight, MessageCircle, RefreshCw } from "lucide-react";
+import { ORDER_STATUS_LABELS, ORDER_STATUS_COLORS, type OrderStatus } from "@/lib/types";
 
 export default function OrderSuccessPage() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
   const routeParams = useParams();
   const id = typeof routeParams?.id === "string" ? routeParams.id : Array.isArray(routeParams?.id) ? routeParams.id[0] : "";
-  const [orderNum, setOrderNum] = useState<string | null>(null);
+  const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+
+  const fetchOrder = useCallback(() => {
+    if (!id) return;
+    fetch(`/api/orders/${id}`, { cache: "no-store" })
+      .then(res => res.json())
+      .then(data => {
+        if (data.order) setOrder(data.order);
+      })
+      .catch(err => console.error("Error fetching order:", err))
+      .finally(() => setLoading(false));
+  }, [id]);
 
   useEffect(() => {
     if (!id) {
       setLoading(false);
       return;
     }
-
-    fetch(`/api/orders/${id}`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.order) setOrderNum(data.order.orderNumber);
-      })
-      .catch(err => console.error("Error fetching order:", err))
-      .finally(() => setLoading(false));
-  }, [id]);
+    fetchOrder();
+    const interval = setInterval(fetchOrder, 10000);
+    return () => clearInterval(interval);
+  }, [id, fetchOrder]);
 
   if (loading) {
     return (
@@ -37,6 +44,8 @@ export default function OrderSuccessPage() {
     );
   }
 
+  const orderStatus = (order?.status || "pending") as OrderStatus;
+
   return (
     <div className="min-h-screen bg-background py-16 px-4 flex flex-col items-center justify-center">
       <div className="max-w-md w-full bg-white rounded-3xl p-8 text-center shadow-xl border border-border">
@@ -45,22 +54,40 @@ export default function OrderSuccessPage() {
         </div>
         <h1 className="text-3xl font-heading font-black text-foreground mb-2">Order Received!</h1>
         <p className="text-muted-foreground font-subheading mb-6">
-          Thank you for choosing Mummy Food Hub. We have received your order and are waiting for confirmation from the kitchen.
+          Thank you for choosing Mummy Food Hub. Your order is synced with our kitchen dashboard.
         </p>
 
-        {orderNum && (
-          <div className="bg-primary/5 border border-primary/20 rounded-xl p-4 mb-8">
-            <p className="text-xs font-bold text-primary uppercase tracking-wider mb-1">Your Order Number</p>
-            <p className="text-2xl font-black text-foreground font-heading">{orderNum}</p>
+        {order?.orderNumber && (
+          <div className="bg-primary/5 border border-primary/20 rounded-xl p-4 mb-6 space-y-2">
+            <p className="text-xs font-bold text-primary uppercase tracking-wider">Your Order Number</p>
+            <p className="text-2xl font-black text-foreground font-heading">{order.orderNumber}</p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <span className={`px-3 py-1 rounded-full text-xs font-bold ${ORDER_STATUS_COLORS[orderStatus] || "bg-gray-100 text-gray-800"}`}>
+                {ORDER_STATUS_LABELS[orderStatus] || orderStatus}
+              </span>
+              <button onClick={fetchOrder} className="p-1.5 rounded-full hover:bg-primary/10 text-primary" title="Refresh status">
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
         <div className="space-y-3">
+          {order?.whatsappUrl && (
+            <a
+              href={order.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full bg-[#25D366] text-white font-bold py-3.5 rounded-xl shadow-md hover:bg-[#20b858] transition-all flex items-center justify-center gap-2"
+            >
+              <MessageCircle className="w-5 h-5" /> Send Order on Owner WhatsApp
+            </a>
+          )}
           <Link 
             href={`/account/orders/${id}`}
             className="w-full bg-primary text-white font-bold py-4 rounded-xl shadow-lg hover:bg-primary/90 transition-all flex items-center justify-center gap-2 group"
           >
-            Track Your Order <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+            Track Live Order Status <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
           </Link>
           <Link 
             href="/menu"

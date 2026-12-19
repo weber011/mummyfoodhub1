@@ -1,5 +1,5 @@
 import { Resend } from 'resend';
-import type { Order, UserSubscription } from './types';
+import type { Order, ThaliSelection, UserSubscription } from './types';
 
 function getResendClient() {
   const key = process.env.RESEND_API_KEY;
@@ -140,6 +140,7 @@ export async function sendNewOrderNotificationEmail(order: Order) {
       <p style="margin:0 0 4px;font-size:14px;"><strong>Phone:</strong> ${order.customerPhone}</p>
       <p style="margin:0 0 4px;font-size:14px;"><strong>Address:</strong> ${order.address}, Sector ${order.sector}</p>
       ${order.landmark ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Landmark:</strong> ${order.landmark}</p>` : ''}
+      ${order.location?.mapsUrl ? `<p style="margin:0 0 4px;font-size:14px;"><strong>📍 Exact GPS Pin:</strong> <a href="${order.location.mapsUrl}" style="color:#B23A3A;font-weight:700;">Open in Google Maps</a>${order.location.distanceKm !== undefined ? ` (${order.location.distanceKm} km)` : ''}</p>` : ''}
       <p style="margin:0 0 4px;font-size:14px;"><strong>Delivery Time:</strong> ${order.deliveryTime}</p>
       <p style="margin:0;font-size:14px;"><strong>Payment:</strong> ${order.paymentMethod}${order.utr ? ` (UTR: ${order.utr})` : ''}</p>
     </div>
@@ -168,6 +169,21 @@ export async function sendOrderConfirmedEmail(order: Order) {
     <a href="${APP_URL}/account/orders/${order.id}" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;margin-top:20px;">Track My Order</a>
   `);
   await sendEmail(order.customerEmail, `Order Confirmed — ${order.orderNumber}`, html);
+}
+
+// ── Order Delivered: Customer Notification ─────────────────────
+export async function sendOrderDeliveredEmail(order: Order) {
+  const html = emailBase(`
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">🎉 Order Delivered!</p>
+    <p style="color:#5a534d;font-size:14px;margin:0 0 20px;">Hi ${order.customerName}, your order <strong>${order.orderNumber}</strong> has been delivered. Enjoy your fresh homemade meal!</p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:16px;border-radius:10px;margin:0 0 20px;">
+      <p style="margin:0;font-size:15px;font-weight:700;color:#15803d;">Order ${order.orderNumber} — Delivered</p>
+      <p style="margin:4px 0 0;font-size:13px;color:#166534;">Total Paid: ₹${order.totalAmount} • ${order.paymentMethod}</p>
+    </div>
+    <p style="font-size:13px;color:#5a534d;margin:0 0 20px;">Thank you for ordering from Mummy Food Hub. Har Bite Mein Maa Ka Pyaar ❤️</p>
+    <a href="${APP_URL}/account/orders/${order.id}" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;">View Order Details</a>
+  `);
+  await sendEmail(order.customerEmail, `Delivered! Order ${order.orderNumber} — Mummy Food Hub`, html);
 }
 
 // ── Order Status Update ────────────────────────────────────────
@@ -555,5 +571,124 @@ export async function sendAdminSkipNotificationEmail(details: {
     <a href="${APP_URL}/admin" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;">View Admin Dashboard</a>
   `);
   await sendEmail(OWNER_EMAIL, `🟡 Meal Skip — ${details.customerName} (${mealLabel} on ${details.date})`, html);
+}
+
+// ── Daily Menu Broadcast Email (Lunch or Dinner) + Thali Selection Link ──
+export async function sendDailyMenuBroadcastEmail(
+  to: string,
+  name: string,
+  details: {
+    mealType: 'lunch' | 'dinner';
+    date: string;
+    menuItems: Array<{
+      title: string;
+      price: number;
+      items: string[];
+      sabjiOptions?: string[];
+    }>;
+    paneerDish?: string | null;
+  }
+) {
+  const mealLabel = details.mealType === 'dinner' ? 'Dinner' : 'Lunch';
+  const emoji = details.mealType === 'dinner' ? '🍽️' : '🍱';
+  const dateFormatted = new Date(details.date).toLocaleDateString('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  });
+
+  const selectUrl = `${APP_URL}/select-thali?meal=${details.mealType}&date=${encodeURIComponent(
+    details.date
+  )}&email=${encodeURIComponent(to)}&name=${encodeURIComponent(name || '')}`;
+
+  const menuBlocksHtml = details.menuItems
+    .map((m) => {
+      const itemsHtml = (m.items || []).map((it) => `<li>${it}</li>`).join('');
+      const sabjis = [...(m.sabjiOptions || [])];
+      if (details.paneerDish && !sabjis.includes(details.paneerDish)) {
+        sabjis.push(`${details.paneerDish} (Special ₹99)`);
+      }
+      const sabjiBadges = sabjis
+        .map(
+          (s) =>
+            `<span style="display:inline-block;background:#fff7ed;color:#9a3412;border:1px solid #fed7aa;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;margin:3px 4px 3px 0;">${s}</span>`
+        )
+        .join('');
+
+      return `
+        <div style="background:#fffaf5;border:1px solid #f3dfd1;border-radius:12px;padding:16px;margin:0 0 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="color:#2d2926;font-size:15px;">${m.title}</strong>
+            <span style="color:#B23A3A;font-weight:900;font-size:15px;">₹${m.price}</span>
+          </div>
+          ${itemsHtml ? `<ul style="margin:0 0 10px;padding-left:18px;color:#5a534d;font-size:13px;">${itemsHtml}</ul>` : ''}
+          ${sabjiBadges ? `<div style="margin-top:6px;"><p style="margin:0 0 4px;font-size:11px;font-weight:700;color:#B23A3A;text-transform:uppercase;">Today's Sabji Options:</p>${sabjiBadges}</div>` : ''}
+        </div>
+      `;
+    })
+    .join('');
+
+  const html = emailBase(`
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${emoji} Today's ${mealLabel} Menu</p>
+    <p style="color:#5a534d;font-size:13px;margin:0 0 18px;">Hi ${name || 'Foodie'}, here is our fresh homemade ${mealLabel} menu for <strong>${dateFormatted}</strong>!</p>
+
+    ${menuBlocksHtml}
+
+    <div style="background:#fefce8;border:1px solid #fde047;border-radius:12px;padding:14px;margin:16px 0 20px;">
+      <p style="margin:0;font-size:13px;color:#854d0e;font-weight:700;">✨ Want to choose what goes in your Thali today?</p>
+      <p style="margin:4px 0 0;font-size:12px;color:#713f12;">Pick your preferred Sabjis, Roti/Rice combination, or add-ons and send your choice straight to our kitchen!</p>
+    </div>
+
+    <a href="${selectUrl}" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;font-size:15px;margin-bottom:10px;">
+      🍛 Select Items for My ${mealLabel} Thali
+    </a>
+    <a href="${APP_URL}/menu" style="display:block;background:#fff;color:#B23A3A;border:2px solid #B23A3A;font-weight:700;text-align:center;padding:12px;border-radius:10px;text-decoration:none;font-size:14px;">
+      Order Online on Website
+    </a>
+  `);
+
+  await sendEmail(to, `${emoji} Today's ${mealLabel} Menu (${dateFormatted}) — Mummy Food Hub`, html);
+}
+
+// ── Thali Selection Push Email (to Owner + Customer) ─────────────
+export async function sendThaliSelectionEmails(selection: ThaliSelection) {
+  const mealLabel = selection.mealType === 'dinner' ? 'Dinner' : 'Lunch';
+  const emoji = selection.mealType === 'dinner' ? '🍽️' : '🍱';
+
+  const ownerHtml = emailBase(`
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${emoji} Customer Thali Selection Received!</p>
+    <p style="color:#5a534d;font-size:13px;margin:0 0 18px;">A customer customized their ${mealLabel} Thali for <strong>${selection.date}</strong>.</p>
+    <div style="background:#fff8f0;border-left:4px solid #B23A3A;padding:16px;border-radius:0 8px 8px 0;margin:0 0 16px;">
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Customer:</strong> ${selection.customerName}</p>
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Email:</strong> ${selection.customerEmail}</p>
+      ${selection.customerPhone ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Phone:</strong> ${selection.customerPhone}</p>` : ''}
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Meal:</strong> ${mealLabel} — ${selection.thaliTitle}</p>
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Selected Sabjis:</strong> ${selection.selectedSabjis.join(', ')}</p>
+      ${selection.breadOrRice ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Roti / Rice:</strong> ${selection.breadOrRice}</p>` : ''}
+      ${selection.extras && selection.extras.length > 0 ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Extras:</strong> ${selection.extras.join(', ')}</p>` : ''}
+      ${selection.notes ? `<p style="margin:4px 0 0;font-size:13px;"><strong>Notes:</strong> ${selection.notes}</p>` : ''}
+    </div>
+    <a href="${APP_URL}/admin" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;">Open Admin Dashboard</a>
+  `);
+
+  const customerHtml = emailBase(`
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">✅ Your ${mealLabel} Thali Selection is Saved!</p>
+    <p style="color:#5a534d;font-size:14px;margin:0 0 18px;">Hi ${selection.customerName}, our kitchen has received your custom thali choice for <strong>${selection.date}</strong>.</p>
+    <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:16px;border-radius:10px;margin:0 0 20px;">
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Thali:</strong> ${selection.thaliTitle}</p>
+      <p style="margin:0 0 4px;font-size:14px;"><strong>Sabjis:</strong> ${selection.selectedSabjis.join(', ')}</p>
+      ${selection.breadOrRice ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Roti / Rice:</strong> ${selection.breadOrRice}</p>` : ''}
+      ${selection.extras && selection.extras.length > 0 ? `<p style="margin:0 0 4px;font-size:14px;"><strong>Add-ons:</strong> ${selection.extras.join(', ')}</p>` : ''}
+      ${selection.notes ? `<p style="margin:4px 0 0;font-size:13px;"><strong>Special Notes:</strong> ${selection.notes}</p>` : ''}
+    </div>
+    <a href="${APP_URL}/dashboard" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;">Go to Dashboard</a>
+  `);
+
+  await Promise.allSettled([
+    sendEmail(OWNER_EMAIL, `${emoji} Thali Choice: ${selection.customerName} (${mealLabel} — ${selection.date})`, ownerHtml),
+    selection.customerEmail
+      ? sendEmail(selection.customerEmail, `${emoji} Your ${mealLabel} Thali Selection Confirmed — Mummy Food Hub`, customerHtml)
+      : Promise.resolve(),
+  ]);
 }
 

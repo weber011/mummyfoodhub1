@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/session';
 import { getOrderById } from '@/lib/orders';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await getSessionFromRequest(req);
   if (!session) {
@@ -20,5 +22,5 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
   }
 
-  return NextResponse.json({ order });
+  return NextResponse.json({ order }, { headers: { 'Cache-Control': 'no-store' } });
 }

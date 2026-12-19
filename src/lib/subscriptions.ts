@@ -57,6 +57,7 @@ export function getRemainingMeals(sub: UserSubscription): number | null {
 /**
  * Full subscription balance for dashboard display.
  * remainingMeals = totalMeals - usedMeals (skipped meals are NOT deducted)
+ */
 export function getPlanDisplayName(sub: UserSubscription): string {
   const isFull = sub.basePlan === 'full' || (sub.planName?.toLowerCase().includes('complete') && (sub.planPrice === 5999 || sub.totalMeals === 82));
   if (isFull) return 'Complete Plan';
@@ -136,29 +137,35 @@ export function getSubscriptionBalance(sub: UserSubscription): SubscriptionBalan
 
   if (isLunch || isBoth) {
     const lTotal = sub.lunchTotalMeals ?? 26;
-    const lUsed = sub.lunchUsedMeals ?? (isLunch && !isBoth ? usedMeals : Math.floor(usedMeals / 2));
+    const rawLUsed = sub.lunchUsedMeals ?? (isLunch && !isBoth ? usedMeals : Math.floor(usedMeals / 2));
+    const shiftedDinnerUsed = isLunch && !isBoth ? (sub.dinnerUsedMeals ?? 0) : 0;
+    const effectiveLUsed = isLunch && !isBoth ? Math.max(rawLUsed + shiftedDinnerUsed, usedMeals - (sub.breakfastUsedMeals ?? 0)) : rawLUsed;
     const lSkipped = sub.lunchSkippedMeals ?? (isLunch && !isBoth ? skippedMeals : Math.floor(skippedMeals / 2));
     const lTransferred = sub.lunchTransferredMeals ?? (isLunch && !isBoth ? transferredMeals : 0);
     balance.lunch = {
       total: lTotal,
-      consumed: lUsed,
+      consumed: effectiveLUsed,
       skipped: lSkipped,
       transferred: lTransferred,
-      remaining: Math.max(0, lTotal - lUsed),
+      remaining: Math.max(0, lTotal - effectiveLUsed),
+      ...(shiftedDinnerUsed > 0 ? { shiftedUsed: shiftedDinnerUsed } : {}),
     };
   }
 
   if (isDinner || isBoth) {
     const dTotal = sub.dinnerTotalMeals ?? 30;
-    const dUsed = sub.dinnerUsedMeals ?? (isDinner && !isBoth ? usedMeals : Math.ceil(usedMeals / 2));
+    const rawDUsed = sub.dinnerUsedMeals ?? (isDinner && !isBoth ? usedMeals : Math.ceil(usedMeals / 2));
+    const shiftedLunchUsed = isDinner && !isBoth ? (sub.lunchUsedMeals ?? 0) : 0;
+    const effectiveDUsed = isDinner && !isBoth ? Math.max(rawDUsed + shiftedLunchUsed, usedMeals - (sub.breakfastUsedMeals ?? 0)) : rawDUsed;
     const dSkipped = sub.dinnerSkippedMeals ?? (isDinner && !isBoth ? skippedMeals : Math.ceil(skippedMeals / 2));
     const dTransferred = sub.dinnerTransferredMeals ?? (isDinner && !isBoth ? transferredMeals : 0);
     balance.dinner = {
       total: dTotal,
-      consumed: dUsed,
+      consumed: effectiveDUsed,
       skipped: dSkipped,
       transferred: dTransferred,
-      remaining: Math.max(0, dTotal - dUsed),
+      remaining: Math.max(0, dTotal - effectiveDUsed),
+      ...(shiftedLunchUsed > 0 ? { shiftedUsed: shiftedLunchUsed } : {}),
     };
   }
 
@@ -198,7 +205,8 @@ export async function addMealsToSubscription(id: string, meals: number): Promise
 
 export async function logDelivery(entry: Omit<SubscriptionDelivery, 'id' | 'loggedAt'>): Promise<SubscriptionDelivery> {
   const id = randomUUID();
-  const delivery: SubscriptionDelivery = { ...entry, id, loggedAt: new Date().toISOString() };
+  const qty = Math.max(1, Number(entry.quantity ?? 1));
+  const delivery: SubscriptionDelivery = { ...entry, quantity: qty, id, loggedAt: new Date().toISOString() };
   await redisSet(`${DELIVERY_PREFIX}${id}`, delivery);
   await redisLPush(`sub_deliveries:sub:${entry.subscriptionId}`, id);
   await redisLPush(`sub_deliveries:user:${entry.userId}`, id);
@@ -211,12 +219,31 @@ export async function logDelivery(entry: Omit<SubscriptionDelivery, 'id' | 'logg
     const isAll = !entry.mealType || entry.mealType === 'all';
 
     if (entry.status === 'delivered') {
+      const hasBreakfast = sub.basePlan === 'full' || Boolean(sub.hasBreakfastAddon);
+      const hasLunch = sub.basePlan !== 'dinner' && sub.mealType !== 'dinner';
+      const hasDinner = sub.basePlan !== 'lunch' && sub.mealType !== 'lunch';
+      const countB = isB || (isAll && hasBreakfast);
+      const countL = isL || (isAll && hasLunch);
+      const countD = isD || (isAll && hasDinner);
+
+      const mealMap = { ...(sub.dailyDeliveryMap || {}) };
+      const dayEntry = { ...(mealMap[entry.date] || {}) };
+      if (countB) dayEntry.breakfast = (dayEntry.breakfast ?? 0) + qty;
+      if (countL) dayEntry.lunch = (dayEntry.lunch ?? 0) + qty;
+      if (countD) dayEntry.dinner = (dayEntry.dinner ?? 0) + qty;
+      mealMap[entry.date] = dayEntry;
+
+      const slotMultiplier = isAll
+        ? (countB ? 1 : 0) + (countL ? 1 : 0) + (countD ? 1 : 0) || 1
+        : 1;
+
       await redisSet(`${SUB_PREFIX}${entry.subscriptionId}`, {
         ...sub,
-        usedMeals: (sub.usedMeals ?? 0) + (isAll ? (sub.basePlan === 'full' ? 3 : sub.basePlan === 'lunch_and_dinner' ? 2 : 1) : 1),
-        breakfastUsedMeals: (isB || isAll) ? (sub.breakfastUsedMeals ?? 0) + 1 : sub.breakfastUsedMeals,
-        lunchUsedMeals: (isL || isAll) ? (sub.lunchUsedMeals ?? 0) + 1 : sub.lunchUsedMeals,
-        dinnerUsedMeals: (isD || isAll) ? (sub.dinnerUsedMeals ?? 0) + 1 : sub.dinnerUsedMeals,
+        usedMeals: (sub.usedMeals ?? 0) + qty * slotMultiplier,
+        breakfastUsedMeals: countB ? (sub.breakfastUsedMeals ?? 0) + qty : sub.breakfastUsedMeals,
+        lunchUsedMeals: countL ? (sub.lunchUsedMeals ?? 0) + qty : sub.lunchUsedMeals,
+        dinnerUsedMeals: countD ? (sub.dinnerUsedMeals ?? 0) + qty : sub.dinnerUsedMeals,
+        dailyDeliveryMap: mealMap,
       });
     } else if (entry.status === 'skipped') {
       await redisSet(`${SUB_PREFIX}${entry.subscriptionId}`, {
@@ -230,6 +257,111 @@ export async function logDelivery(entry: Omit<SubscriptionDelivery, 'id' | 'logg
   }
 
   return delivery;
+}
+
+/**
+ * Set the exact delivered meal count (0, 1, 2, 3...) for a specific date & meal slot
+ * (breakfast | lunch | dinner), regardless of whether the customer's base plan is
+ * Lunch-only, Dinner-only, or Both.
+ *
+ * Uses exact delta math so ticking, unticking (0), or incrementing (2 dinners in one day)
+ * keeps usedMeals, category totals, dailyDeliveryMap, MealSchedule, and delivery logs in sync.
+ */
+export async function setDailyMealDeliveryCount(params: {
+  subscriptionId: string;
+  userId: string;
+  date: string;
+  mealType: 'breakfast' | 'lunch' | 'dinner';
+  count: number;
+  notes?: string;
+  notifyCustomer?: boolean;
+}): Promise<{ subscription: UserSubscription | null; delivery: SubscriptionDelivery | null; delta: number }> {
+  const { subscriptionId, userId, date, mealType, notes, notifyCustomer } = params;
+  const targetCount = Math.max(0, Math.min(20, Math.floor(params.count)));
+
+  const sub = await redisGet<UserSubscription>(`${SUB_PREFIX}${subscriptionId}`);
+  if (!sub) return { subscription: null, delivery: null, delta: 0 };
+
+  const { getMealForDate, createMealSchedule, updateMeal } = await import('./meals');
+  const existingMeal = await getMealForDate(subscriptionId, mealType, date);
+
+  const dailyMap = { ...(sub.dailyDeliveryMap || {}) };
+  const daySlots = { ...(dailyMap[date] || {}) };
+
+  let prevCount = daySlots[mealType];
+  if (prevCount === undefined) {
+    // Reconcile if already marked delivered via MealSchedule before dailyDeliveryMap existed
+    if (existingMeal && (existingMeal.status === 'delivered' || existingMeal.status === 'consumed')) {
+      prevCount = existingMeal.quantity ?? 1;
+    } else {
+      prevCount = 0;
+    }
+  }
+
+  const delta = targetCount - prevCount;
+  daySlots[mealType] = targetCount;
+  dailyMap[date] = daySlots;
+
+  const updatedSub: UserSubscription = {
+    ...sub,
+    usedMeals: Math.max(0, (sub.usedMeals ?? 0) + delta),
+    breakfastUsedMeals: mealType === 'breakfast' ? Math.max(0, (sub.breakfastUsedMeals ?? 0) + delta) : sub.breakfastUsedMeals,
+    lunchUsedMeals: mealType === 'lunch' ? Math.max(0, (sub.lunchUsedMeals ?? 0) + delta) : sub.lunchUsedMeals,
+    dinnerUsedMeals: mealType === 'dinner' ? Math.max(0, (sub.dinnerUsedMeals ?? 0) + delta) : sub.dinnerUsedMeals,
+    dailyDeliveryMap: dailyMap,
+  };
+
+  await redisSet(`${SUB_PREFIX}${subscriptionId}`, updatedSub);
+
+  // Sync MealSchedule record for customer dashboard & monthly report
+  if (existingMeal) {
+    await updateMeal(existingMeal.id, {
+      status: targetCount > 0 ? 'delivered' : 'scheduled',
+      deliveryStatus: targetCount > 0 ? 'delivered' : 'pending',
+      quantity: targetCount,
+    });
+  } else if (targetCount > 0) {
+    await createMealSchedule({
+      subscriptionId,
+      userId: sub.userId || userId,
+      mealType,
+      scheduledDate: date,
+      menu: mealType === 'dinner' ? 'Dinner Thali' : mealType === 'breakfast' ? 'Breakfast Meal' : 'Lunch Thali',
+      status: 'delivered',
+      deliveryStatus: 'delivered',
+      quantity: targetCount,
+      deliveryPreference: sub.deliveryPreference ?? 'gate',
+      deliveryAddress: sub.sector ? `${sub.address || ''}, Sector ${sub.sector}` : sub.address,
+      deliveryInstructions: sub.deliveryInstructions,
+    });
+  }
+
+  // Record audit log entry if count > 0 or reverted
+  let delivery: SubscriptionDelivery | null = null;
+  if (delta !== 0) {
+    const id = randomUUID();
+    delivery = {
+      id,
+      subscriptionId,
+      userId: sub.userId || userId,
+      date,
+      mealType,
+      quantity: targetCount,
+      status: targetCount > 0 ? 'delivered' : 'pending',
+      notes:
+        notes ||
+        (targetCount === 0
+          ? `${mealType.toUpperCase()} unmarked (0 meals)`
+          : `${mealType.toUpperCase()} delivered (${targetCount}x)`),
+      notifyCustomer,
+      loggedAt: new Date().toISOString(),
+    };
+    await redisSet(`${DELIVERY_PREFIX}${id}`, delivery);
+    await redisLPush(`sub_deliveries:sub:${subscriptionId}`, id);
+    await redisLPush(`sub_deliveries:user:${sub.userId || userId}`, id);
+  }
+
+  return { subscription: updatedSub, delivery, delta };
 }
 
 export async function getDeliveryLog(subscriptionId: string): Promise<SubscriptionDelivery[]> {

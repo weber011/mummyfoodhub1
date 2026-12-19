@@ -1,14 +1,43 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { Loader2, ArrowRight, Package, ChefHat, Truck, CheckCircle, Clock } from "lucide-react";
+import { Loader2, ArrowRight, Package, ChefHat, Truck, CheckCircle, Clock, RefreshCw } from "lucide-react";
+import { ORDER_STATUS_LABELS, type OrderStatus } from "@/lib/types";
 
 export default function TrackOrderPage() {
   const [orderNumber, setOrderNumber] = useState("");
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [order, setOrder] = useState<any>(null);
+
+  const fetchTrackedOrder = useCallback(async (silent = false) => {
+    if (!orderNumber || !phone) return;
+    if (silent) setRefreshing(true);
+    try {
+      const res = await fetch("/api/track-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ orderNumber, phone }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to track order");
+      setOrder(data.order);
+    } catch (err: any) {
+      if (!silent) setError(err.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [orderNumber, phone]);
+
+  useEffect(() => {
+    if (!order) return;
+    const interval = setInterval(() => fetchTrackedOrder(true), 10000);
+    return () => clearInterval(interval);
+  }, [order, fetchTrackedOrder]);
 
   const handleTrack = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,27 +47,14 @@ export default function TrackOrderPage() {
     }
     setError("");
     setLoading(true);
-    try {
-      const res = await fetch("/api/track-order", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderNumber, phone }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to track order");
-      setOrder(data.order);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    await fetchTrackedOrder(false);
   };
 
   const timeline = [
     { status: 'pending', label: 'Order Placed', icon: Clock },
-    { status: 'confirmed', label: 'Confirmed', icon: CheckCircle },
-    { status: 'preparing', label: 'Preparing', icon: ChefHat },
-    { status: 'out_for_delivery', label: 'Out for Delivery', icon: Truck },
+    { status: 'confirmed', label: 'Order Confirmed', icon: CheckCircle },
+    { status: 'preparing', label: 'Food is Preparing', icon: ChefHat },
+    { status: 'out_for_delivery', label: 'Food is Out for Delivery', icon: Truck },
     { status: 'delivered', label: 'Delivered', icon: Package }
   ];
 
@@ -93,9 +109,19 @@ export default function TrackOrderPage() {
               <button onClick={() => setOrder(null)} className="text-sm font-bold text-primary hover:underline">Track Another</button>
             </div>
 
-            <div className="bg-gray-50 rounded-2xl p-6 border border-border mb-6">
-               <p className="text-sm text-muted-foreground font-bold uppercase mb-1">Status</p>
-               <h3 className="text-2xl font-heading font-black text-primary capitalize">{order.status.replace(/_/g, ' ')}</h3>
+            <div className="bg-gray-50 rounded-2xl p-6 border border-border mb-6 flex items-center justify-between">
+               <div>
+                 <p className="text-sm text-muted-foreground font-bold uppercase mb-1">Live Status</p>
+                 <h3 className="text-2xl font-heading font-black text-primary">
+                   {ORDER_STATUS_LABELS[order.status as OrderStatus] || order.status.replace(/_/g, ' ')}
+                 </h3>
+               </div>
+               <button
+                 onClick={() => fetchTrackedOrder(true)}
+                 className="flex items-center gap-1.5 text-xs font-bold text-primary bg-white px-3 py-2 rounded-xl border border-border hover:bg-primary/5"
+               >
+                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} /> Sync
+               </button>
             </div>
 
             <div className="relative mb-8 px-4">

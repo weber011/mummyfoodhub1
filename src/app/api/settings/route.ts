@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/session';
 import { getAdminSettings, updateAdminSettings } from '@/lib/settings';
+import { isAuthorizedAdmin } from '@/lib/admin-auth';
 
 /**
  * GET /api/settings
@@ -22,8 +22,7 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   try {
-    const session = await getSessionFromRequest(req);
-    if (!session || session.role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
     }
 

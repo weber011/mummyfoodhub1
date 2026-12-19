@@ -19,8 +19,10 @@ export async function createMealSchedule(
   await redisLPush(`meals:date:${data.scheduledDate}`, id);
   if (data.mealType === 'lunch') {
     await redisLPush(`meals:date:${data.scheduledDate}:lunch`, id);
-  } else {
+  } else if (data.mealType === 'dinner') {
     await redisLPush(`meals:date:${data.scheduledDate}:dinner`, id);
+  } else {
+    await redisLPush(`meals:date:${data.scheduledDate}:breakfast`, id);
   }
   return meal;
 }

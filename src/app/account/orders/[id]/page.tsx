@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
-import { ArrowLeft, Loader2, MapPin, Clock, CreditCard, CheckCircle, Package, Truck, ChefHat, AlertCircle } from "lucide-react";
+import { ArrowLeft, Loader2, MapPin, Clock, CreditCard, CheckCircle, Package, Truck, ChefHat, AlertCircle, RefreshCw } from "lucide-react";
 import type { Order } from "@/lib/types";
 import { ORDER_STATUS_LABELS } from "@/lib/types";
 
@@ -15,26 +15,40 @@ export default function OrderDetailsPage() {
   const id = typeof routeParams?.id === "string" ? routeParams.id : Array.isArray(routeParams?.id) ? routeParams.id[0] : "";
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!isLoading && !user) router.push("/login");
   }, [user, isLoading, router]);
 
+  const fetchOrder = useCallback((silent = false) => {
+    if (!user || !id) return;
+    if (silent) setRefreshing(true);
+    fetch(`/api/orders/${id}`, { cache: "no-store" })
+      .then(res => {
+        if (!res.ok) throw new Error("Order not found or unauthorized");
+        return res.json();
+      })
+      .then(data => {
+        if (data.order) setOrder(data.order);
+      })
+      .catch(e => {
+        if (!silent) setError(e.message);
+      })
+      .finally(() => {
+        setLoading(false);
+        setRefreshing(false);
+      });
+  }, [user, id]);
+
   useEffect(() => {
     if (user && id) {
-      fetch(`/api/orders/${id}`)
-        .then(res => {
-          if (!res.ok) throw new Error("Order not found or unauthorized");
-          return res.json();
-        })
-        .then(data => {
-          if (data.order) setOrder(data.order);
-        })
-        .catch(e => setError(e.message))
-        .finally(() => setLoading(false));
+      fetchOrder(false);
+      const interval = setInterval(() => fetchOrder(true), 10000);
+      return () => clearInterval(interval);
     }
-  }, [user, id]);
+  }, [user, id, fetchOrder]);
 
   if (isLoading || !user) return <div className="min-h-screen" />;
 
@@ -59,9 +73,9 @@ export default function OrderDetailsPage() {
 
   const timeline = [
     { status: 'pending', label: 'Order Placed', icon: Clock },
-    { status: 'confirmed', label: 'Confirmed', icon: CheckCircle },
-    { status: 'preparing', label: 'Preparing', icon: ChefHat },
-    { status: 'out_for_delivery', label: 'Out for Delivery', icon: Truck },
+    { status: 'confirmed', label: 'Order Confirmed', icon: CheckCircle },
+    { status: 'preparing', label: 'Food is Preparing', icon: ChefHat },
+    { status: 'out_for_delivery', label: 'Food is Out for Delivery', icon: Truck },
     { status: 'delivered', label: 'Delivered', icon: Package }
   ];
 
@@ -87,7 +101,16 @@ export default function OrderDetailsPage() {
 
         {/* Timeline Status */}
         <div className="bg-white rounded-2xl border border-border p-6 shadow-sm">
-           <h3 className="font-heading font-bold text-foreground mb-6">Order Status</h3>
+           <div className="flex items-center justify-between mb-6">
+             <h3 className="font-heading font-bold text-foreground">Live Order Status</h3>
+             <button
+               onClick={() => fetchOrder(true)}
+               className="flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
+             >
+               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+               Refresh
+             </button>
+           </div>
            {order.status === 'cancelled' ? (
              <div className="bg-red-50 text-red-700 p-4 rounded-xl flex items-center gap-3 border border-red-100">
                <AlertCircle className="w-6 h-6" />

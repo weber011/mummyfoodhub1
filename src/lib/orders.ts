@@ -1,8 +1,7 @@
 import { randomUUID } from 'crypto';
 import { redisGet, redisSet, redisLPush, redisLRange, redisIncr } from './redis';
-import { sendOrderStatusEmail } from './email';
+import { sendOrderConfirmedEmail, sendOrderDeliveredEmail } from './email';
 import type { Order, OrderStatus } from './types';
-import { ORDER_STATUS_LABELS } from './types';
 
 const ORDER_PREFIX = 'order:';
 const MIN_ORDER_VALUE = 79;
@@ -23,9 +22,7 @@ export async function generateOrderNumber(): Promise<string> {
 export const getMinOrderValue = () => MIN_ORDER_VALUE;
 
 /**
- * Automatically advances order status if owner hasn't manually updated:
- * 1. If approved ('confirmed'), automatically shows as 'preparing'.
- * 2. 1 hour after approval (or order creation if approved), automatically advances to 'out_for_delivery'.
+ * Normalizes legacy order statuses without overriding admin-commanded statuses.
  */
 export async function resolveOrderStatus(order: Order): Promise<Order> {
   if (!order) return order;
@@ -33,31 +30,6 @@ export async function resolveOrderStatus(order: Order): Promise<Order> {
   // Normalise legacy 'placed' status to 'pending'
   if ((order.status as string) === 'placed') {
     order.status = 'pending';
-  }
-
-  // Auto-progression applies once an order is approved / confirmed / preparing
-  if (order.status === 'confirmed' || order.status === 'preparing') {
-    const referenceTimeStr = order.approvedAt || order.updatedAt || order.createdAt;
-    const refTime = new Date(referenceTimeStr).getTime();
-    const now = Date.now();
-    const diffMinutes = (now - refTime) / (1000 * 60);
-
-    let newStatus: OrderStatus = order.status;
-
-    if (diffMinutes >= 60) {
-      // 1 hour after order approval -> automatically out for delivery
-      newStatus = 'out_for_delivery';
-    } else if (order.status === 'confirmed') {
-      // When approved, automatically appear preparing
-      newStatus = 'preparing';
-    }
-
-    if (newStatus !== order.status) {
-      order.status = newStatus;
-      order.updatedAt = new Date().toISOString();
-      // Persist the progressed status
-      await redisSet(`${ORDER_PREFIX}${order.id}`, order).catch(() => {});
-    }
   }
 
   return order;
@@ -114,15 +86,21 @@ export async function approveOrder(orderId: string): Promise<Order | null> {
   const now = new Date().toISOString();
   const updated: Order = {
     ...order,
-    status: 'preparing', // When approved by owner, immediately set to preparing
+    status: 'confirmed',
     approvedAt: now,
     updatedAt: now,
   };
   await redisSet(`${ORDER_PREFIX}${orderId}`, updated);
+  await redisSet(`order_notified:${orderId}`, 'confirmed');
   return updated;
 }
 
 // ── Update Order Status ───────────────────────────────────────────
+// Email policy:
+// - confirmed -> send Order Confirmed email (once)
+// - preparing -> NO email (website + in-app notification only)
+// - out_for_delivery -> NO email (website + in-app notification only)
+// - delivered -> send Order Delivered email (once)
 export async function updateOrderStatus(
   orderId: string,
   status: OrderStatus,
@@ -131,25 +109,33 @@ export async function updateOrderStatus(
   const order = await getOrderById(orderId);
   if (!order) return null;
 
-  // Prevent duplicate notification spam: track last-notified status
   const lastNotifiedKey = `order_notified:${orderId}`;
   const lastNotified = await redisGet<string>(lastNotifiedKey);
-  const shouldNotify = !sentNotification && lastNotified !== status;
+  const shouldNotifyEmail =
+    !sentNotification &&
+    lastNotified !== status &&
+    (status === 'confirmed' || status === 'delivered');
 
+  const now = new Date().toISOString();
   const updated: Order = {
     ...order,
     status,
-    updatedAt: new Date().toISOString(),
-    ...(status === 'delivered' ? { deliveredAt: new Date().toISOString() } : {}),
-    ...(status === 'cancelled' ? { cancelledAt: new Date().toISOString() } : {}),
+    updatedAt: now,
+    ...(status === 'confirmed' && !order.approvedAt ? { approvedAt: now } : {}),
+    ...(status === 'delivered' ? { deliveredAt: now } : {}),
+    ...(status === 'cancelled' ? { cancelledAt: now } : {}),
   };
   await redisSet(`${ORDER_PREFIX}${orderId}`, updated);
 
-  if (shouldNotify) {
+  if (shouldNotifyEmail && updated.customerEmail) {
     await redisSet(lastNotifiedKey, status);
-    if (updated.customerEmail) {
-      sendOrderStatusEmail(updated, ORDER_STATUS_LABELS[status] ?? status).catch((err) =>
-        console.error('[updateOrderStatus] email send failed:', err?.message)
+    if (status === 'confirmed') {
+      sendOrderConfirmedEmail(updated).catch((err) =>
+        console.error('[updateOrderStatus confirmed] email send failed:', err?.message)
+      );
+    } else if (status === 'delivered') {
+      sendOrderDeliveredEmail(updated).catch((err) =>
+        console.error('[updateOrderStatus delivered] email send failed:', err?.message)
       );
     }
   }

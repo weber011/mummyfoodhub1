@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getOrderByNumber } from '@/lib/orders';
 
+export const dynamic = 'force-dynamic';
+
 export async function POST(req: NextRequest) {
   try {
     const { orderNumber, phone } = await req.json();
@@ -18,7 +20,7 @@ export async function POST(req: NextRequest) {
        return NextResponse.json({ error: 'Phone number does not match this order.' }, { status: 403 });
     }
 
-    return NextResponse.json({ order });
+    return NextResponse.json({ order }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e: any) {
     return NextResponse.json({ error: 'Failed to track order.' }, { status: 500 });
   }

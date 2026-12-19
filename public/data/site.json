@@ -5,16 +5,16 @@
     "tagline1": "Fresh • Less Oily • Hygienic • Homemade",
     "tagline2": "Fresh Homemade Lunch & Dinner, Delivered Every Day.",
     "tagline3": "Healthy, home-style meals delivered fresh to your home & office in Noida.",
-    "deliveryNote": "Delivery: ₹5 – ₹20 depending on distance"
+    "deliveryNote": "Delivery: ₹10 – ₹30 depending on distance"
   },
   "settings": {
     "phone": "917065665988",
     "whatsapp": "917065665988",
     "location": "Sector 106, Noida, UP",
     "hours": "9 AM – 10 PM Daily",
-    "deliveryRange": "₹5 – ₹20",
+    "deliveryRange": "₹10 – ₹30",
     "deliveryRadius": "5-7 KM",
-    "serviceAreas": "Sectors 106, 133, 135",
+    "serviceAreas": "Sectors 106, 105, 104, 107, 108, 110, 81–88, 90–93, 100–102, 109–113, 128–137, 47–49, 75–79",
     "paneerAvailableLunch": false,
     "paneerAvailableDinner": false,
     "paneerNameLunch": "",

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { MenuCard } from "@/components/shared/MenuCard";
 import { motion } from "framer-motion";
 import { useSiteData } from "@/context/SiteContext";
@@ -55,10 +56,16 @@ export default function FullMenuPage() {
       {/* Grid */}
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-12">
         {activeCategory === "Today's Menu" && (
-          <div className="mb-8 bg-orange-50 border border-orange-200 rounded-xl p-4 text-center shadow-sm">
-            <p className="text-orange-800 font-subheading font-bold">
-              🎉 <span className="text-primary text-lg">Special Offer:</span> Add 100ml Raita and 1 Sweet to any Today's Menu Thali and get the Special Combo for exactly <span className="text-2xl font-heading text-primary">₹99</span>!
+          <div className="mb-8 bg-orange-50 border border-orange-200 rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-sm">
+            <p className="text-orange-800 font-subheading font-bold text-center sm:text-left">
+              🎉 <span className="text-primary text-lg">Special Offer:</span> Add 100ml Raita and 1 Sweet to any Today&apos;s Menu Thali and get the Special Combo for exactly <span className="text-2xl font-heading text-primary">₹99</span>!
             </p>
+            <Link
+              href="/select-thali"
+              className="px-4 py-2 bg-primary text-white rounded-xl text-xs font-bold whitespace-nowrap hover:bg-primary/90 transition-colors shadow-sm"
+            >
+              🍛 Customize Subscriber Thali
+            </Link>
           </div>
         )}
 

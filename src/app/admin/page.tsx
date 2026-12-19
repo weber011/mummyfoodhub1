@@ -12,6 +12,8 @@ import { TodayMealsTab } from "@/components/admin/TodayMealsTab";
 import { FoodPrepTab } from "@/components/admin/FoodPrepTab";
 import { SkippedMealsTab } from "@/components/admin/SkippedMealsTab";
 import { MealSettingsTab } from "@/components/admin/MealSettingsTab";
+import { SECTOR_OPTIONS } from "@/lib/delivery-locations";
+import { ORDER_STATUS_LABELS, type OrderStatus } from "@/lib/types";
 
 const TABS = [
   { id: "orders", label: "Orders", icon: ShoppingBag },
@@ -110,6 +112,7 @@ export default function AdminPage() {
     date: new Date().toISOString().split("T")[0],
     mealType: "all" as "all" | "breakfast" | "lunch" | "dinner",
     status: "delivered",
+    quantity: 1,
     notes: "",
     notifyCustomer: true
   });
@@ -122,6 +125,28 @@ export default function AdminPage() {
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [orderSearch, setOrderSearch] = useState("");
   const [newOrdersCount, setNewOrdersCount] = useState(0);
+
+  // Customer Subscriptions Monthly Filters, Pagination & Daily Ticking State
+  const todayIstStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const [subMonthFilter, setSubMonthFilter] = useState<string>(todayIstStr.slice(0, 7));
+  const [subMonthMode, setSubMonthMode] = useState<"active_in" | "started_in">("active_in");
+  const [subStatusFilter, setSubStatusFilter] = useState<string>("all");
+  const [subPlanFilter, setSubPlanFilter] = useState<string>("all");
+  const [subSearch, setSubSearch] = useState<string>("");
+  const [subPage, setSubPage] = useState<number>(1);
+  const [trackingDate, setTrackingDate] = useState<string>(todayIstStr);
+  const [updatingSlotKey, setUpdatingSlotKey] = useState<string | null>(null);
+
+  // Users Monthly Filter State
+  const [userMonthFilter, setUserMonthFilter] = useState<string>("all");
+  const [userSearch, setUserSearch] = useState<string>("");
+
+  // Daily Menu Email Broadcast & Thali Selections State
+  const [menuEmailAudience, setMenuEmailAudience] = useState<"subscribers" | "all">("subscribers");
+  const [sendingMenuEmail, setSendingMenuEmail] = useState<"lunch" | "dinner" | null>(null);
+  const [menuEmailMsg, setMenuEmailMsg] = useState<string>("");
+  const [thaliSelections, setThaliSelections] = useState<any[]>([]);
+  const [loadingThaliSelections, setLoadingThaliSelections] = useState<boolean>(false);
 
   // Load data on mount
   const loadData = useCallback(async () => {
@@ -311,6 +336,7 @@ export default function AdminPage() {
           date: deliveryForm.date,
           mealType: deliveryForm.mealType,
           status: deliveryForm.status,
+          quantity: deliveryForm.quantity || 1,
           notes: deliveryForm.notes,
           notifyCustomer: deliveryForm.notifyCustomer
         })
@@ -330,7 +356,7 @@ export default function AdminPage() {
   };
 
   const handleQuickMealDelivery = async (sub: any, mealType: 'breakfast' | 'lunch' | 'dinner', status: 'delivered' | 'skipped' = 'delivered') => {
-    const today = new Date().toISOString().split("T")[0];
+    const today = trackingDate || new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     const confirmMsg = `Mark ${mealType.toUpperCase()} as ${status.toUpperCase()} for ${sub.customerName || sub.planName} on ${today}?`;
     if (!window.confirm(confirmMsg)) return;
 
@@ -358,6 +384,84 @@ export default function AdminPage() {
       fetchSubDeliveryLogs(sub.id);
     } catch (err: any) {
       alert(err.message || "Error logging meal.");
+    }
+  };
+
+  const handleSetMealSlotCount = async (
+    sub: any,
+    mealType: 'breakfast' | 'lunch' | 'dinner',
+    newCount: number
+  ) => {
+    const clamped = Math.max(0, Math.min(20, newCount));
+    const slotKey = `${sub.id}:${mealType}`;
+    setUpdatingSlotKey(slotKey);
+    try {
+      const res = await fetch("/api/admin/subscriptions/delivery", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          'Authorization': 'Basic ' + Buffer.from(`${creds.u}:${creds.p}`).toString('base64')
+        },
+        body: JSON.stringify({
+          action: "set_slot_count",
+          subscriptionId: sub.id,
+          userId: sub.userId,
+          date: trackingDate,
+          mealType,
+          count: clamped,
+        })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update meal count");
+      if (json.subscription) {
+        setCustomerSubs(prev => prev.map(s => (s.id === sub.id ? json.subscription : s)));
+      }
+      if (expandedSubId === sub.id) {
+        fetchSubDeliveryLogs(sub.id);
+      }
+    } catch (err: any) {
+      alert(err.message || "Error updating meal count.");
+    } finally {
+      setUpdatingSlotKey(null);
+    }
+  };
+
+  const fetchThaliSelections = useCallback(async (u: string, p: string) => {
+    setLoadingThaliSelections(true);
+    try {
+      const dateStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      const res = await fetch(`/api/thali-selection?admin=1&date=${dateStr}`, {
+        headers: { 'Authorization': 'Basic ' + Buffer.from(`${u}:${p}`).toString('base64') }
+      });
+      const json = await res.json();
+      if (json.selections) setThaliSelections(json.selections);
+    } catch {}
+    setLoadingThaliSelections(false);
+  }, []);
+
+  const handlePushDailyMenuEmail = async (mealType: 'lunch' | 'dinner') => {
+    setSendingMenuEmail(mealType);
+    setMenuEmailMsg("");
+    try {
+      const res = await fetch("/api/admin/daily-menu-email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          'Authorization': 'Basic ' + Buffer.from(`${creds.u}:${creds.p}`).toString('base64')
+        },
+        body: JSON.stringify({
+          mealType,
+          audience: menuEmailAudience,
+          date: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }),
+        })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to send menu emails");
+      setMenuEmailMsg(`✅ Sent ${mealType.toUpperCase()} menu email to ${json.sentCount} customer(s)!`);
+    } catch (err: any) {
+      setMenuEmailMsg(`❌ ${err.message || "Failed to send menu email"}`);
+    } finally {
+      setSendingMenuEmail(null);
     }
   };
 
@@ -424,8 +528,9 @@ export default function AdminPage() {
       fetchUsers(u, p);
       fetchCustomerSubs(u, p);
       fetchSubRequests(u, p);
+      fetchThaliSelections(u, p);
     }
-  }, [loadData]);
+  }, [loadData, fetchThaliSelections]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -447,6 +552,7 @@ export default function AdminPage() {
         fetchUsers(username, password);
         fetchCustomerSubs(username, password);
         fetchSubRequests(username, password);
+        fetchThaliSelections(username, password);
       } else {
         setLoginError("Invalid username or password.");
       }
@@ -714,7 +820,7 @@ export default function AdminPage() {
                                 order.status === 'delivered' ? 'bg-green-100 text-green-700 border border-green-200' :
                                 'bg-red-100 text-red-700 border border-red-200'
                               }`}>
-                                {order.status === 'pending' ? 'Pending Approval' : order.status}
+                                {ORDER_STATUS_LABELS[order.status as OrderStatus] || (order.status === 'pending' ? 'Pending Approval' : order.status)}
                               </span>
                             </div>
                             
@@ -729,6 +835,17 @@ export default function AdminPage() {
                                 <p className="font-medium text-foreground">{order.address}, Sector {order.sector}</p>
                                 {order.landmark && <p className="text-muted-foreground">Landmark: {order.landmark}</p>}
                                 <p className="text-muted-foreground">{order.deliveryType} • {order.deliveryTime}</p>
+                                {order.location?.mapsUrl && (
+                                  <a
+                                    href={order.location.mapsUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 mt-1 text-xs font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-lg hover:bg-primary/20 transition-colors"
+                                  >
+                                    <MapPin className="w-3.5 h-3.5" />
+                                    GPS Pin ({order.location.distanceKm ?? "?"} km) — Open Map
+                                  </a>
+                                )}
                               </div>
                             </div>
 
@@ -825,22 +942,51 @@ export default function AdminPage() {
                             <div className="w-full mt-4 space-y-2">
                               {order.status === 'pending' ? (
                                 <button onClick={() => handleApproveOrder(order.id)} className="w-full bg-primary text-white font-bold py-3 rounded-xl shadow-lg hover:bg-primary/90 transition-all flex items-center justify-center gap-2">
-                                  <CheckCircle className="w-5 h-5" /> APPROVE ORDER
+                                  <CheckCircle className="w-5 h-5" /> APPROVE &amp; CONFIRM
                                 </button>
                               ) : (
-                                <div>
-                                  <label className="text-xs font-bold text-muted-foreground uppercase mb-1 block">Update Status</label>
+                                <div className="space-y-2">
+                                  <label className="text-xs font-bold text-muted-foreground uppercase block">Update Status (Syncs Live to Website)</label>
                                   <select
                                     className="w-full border border-border rounded-xl p-3 text-sm font-bold bg-white"
                                     value={order.status}
                                     onChange={(e) => handleStatusChange(order.id, e.target.value)}
                                   >
-                                    <option value="confirmed">Confirmed</option>
-                                    <option value="preparing">Preparing</option>
-                                    <option value="out_for_delivery">Out for Delivery</option>
-                                    <option value="delivered">Delivered</option>
+                                    <option value="confirmed">Order Confirmed (Sends Email)</option>
+                                    <option value="preparing">Food is Preparing (Website Only)</option>
+                                    <option value="out_for_delivery">Food is Out for Delivery (Website Only)</option>
+                                    <option value="delivered">Delivered (Sends Email)</option>
                                     <option value="cancelled">Cancelled</option>
                                   </select>
+                                  <div className="grid grid-cols-3 gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStatusChange(order.id, "preparing")}
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                        order.status === "preparing" ? "bg-orange-600 text-white border-orange-600" : "bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100"
+                                      }`}
+                                    >
+                                      Preparing
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStatusChange(order.id, "out_for_delivery")}
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                        order.status === "out_for_delivery" ? "bg-purple-600 text-white border-purple-600" : "bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100"
+                                      }`}
+                                    >
+                                      Out Delivery
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleStatusChange(order.id, "delivered")}
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                        order.status === "delivered" ? "bg-green-600 text-white border-green-600" : "bg-green-50 text-green-800 border-green-200 hover:bg-green-100"
+                                      }`}
+                                    >
+                                      Delivered
+                                    </button>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -956,47 +1102,141 @@ export default function AdminPage() {
             )}
 
             {/* ── USERS TAB ── */}
-            {activeTab === "users" && (
-              <div className="bg-white rounded-2xl border border-border p-6 shadow-sm">
-                <div className="flex items-center justify-between mb-6">
-                  <h2 className="text-xl font-heading font-bold text-foreground">👥 Customers</h2>
-                  <button onClick={() => fetchUsers(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline">Refresh</button>
-                </div>
-                {loadingUsers ? (
-                  <div className="flex justify-center py-10"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>
-                ) : (
-                  <div className="space-y-2">
-                    {users.length === 0 ? <p className="text-center text-muted-foreground py-10">No users found.</p> : null}
-                    {users.map(u => (
-                      <div key={u.id} className="border border-border rounded-lg p-3 flex justify-between items-center bg-gray-50">
-                        <div>
-                          <p className="font-bold text-sm">{u.name}</p>
-                          <p className="text-xs text-muted-foreground">{u.email} {u.phone ? `• ${u.phone}` : ''}</p>
-                        </div>
-                        <div className="text-xs text-muted-foreground text-right">
-                          <p>Joined {new Date(u.createdAt).toLocaleDateString()}</p>
-                          <p>{u.hasPlacedOrder ? "Has Ordered" : "No Orders"}</p>
-                        </div>
-                      </div>
-                    ))}
+            {activeTab === "users" && (() => {
+              const userMonths = Array.from(
+                new Set(users.map(u => (u.createdAt ? String(u.createdAt).slice(0, 7) : "")).filter(Boolean))
+              ).sort((a, b) => b.localeCompare(a));
+
+              const filteredUsers = users.filter(u => {
+                if (userMonthFilter !== "all" && !(u.createdAt || "").startsWith(userMonthFilter)) return false;
+                if (userSearch.trim()) {
+                  const q = userSearch.toLowerCase();
+                  if (
+                    !(u.name || "").toLowerCase().includes(q) &&
+                    !(u.email || "").toLowerCase().includes(q) &&
+                    !(u.phone || "").includes(q)
+                  ) return false;
+                }
+                return true;
+              });
+
+              return (
+                <div className="bg-white rounded-2xl border border-border p-6 shadow-sm space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-xl font-heading font-bold text-foreground">
+                        👥 Customers ({filteredUsers.length} / {users.length})
+                      </h2>
+                      <p className="text-xs text-muted-foreground font-subheading">Filter registered customers by signup month or search</p>
+                    </div>
+                    <button onClick={() => fetchUsers(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline self-start sm:self-auto">Refresh</button>
                   </div>
-                )}
-              </div>
-            )}
+
+                  <div className="flex flex-col sm:flex-row gap-3 bg-gray-50 p-3 rounded-xl border border-border">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="text"
+                        placeholder="Search customer name, email, phone..."
+                        value={userSearch}
+                        onChange={e => setUserSearch(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 bg-white border border-border rounded-lg text-xs"
+                      />
+                    </div>
+                    <select
+                      value={userMonthFilter}
+                      onChange={e => setUserMonthFilter(e.target.value)}
+                      className="border border-border bg-white rounded-lg px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="all">All Months ({users.length})</option>
+                      {userMonths.map(m => (
+                        <option key={m} value={m}>
+                          {new Date(`${m}-01`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {loadingUsers ? (
+                    <div className="flex justify-center py-10"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredUsers.length === 0 ? <p className="text-center text-muted-foreground py-10">No users found for this filter.</p> : null}
+                      {filteredUsers.map(u => (
+                        <div key={u.id} className="border border-border rounded-lg p-3 flex justify-between items-center bg-gray-50">
+                          <div>
+                            <p className="font-bold text-sm">{u.name}</p>
+                            <p className="text-xs text-muted-foreground">{u.email} {u.phone ? `• ${u.phone}` : ''}</p>
+                          </div>
+                          <div className="text-xs text-muted-foreground text-right">
+                            <p>Joined {new Date(u.createdAt).toLocaleDateString("en-IN")}</p>
+                            <p>{u.hasPlacedOrder ? "Has Ordered" : "No Orders"}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* ── CUSTOMER SUBSCRIPTIONS TAB ── */}
-            {activeTab === "customersubs" && (
-              <div className="bg-white rounded-2xl border border-border p-6 shadow-sm">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
+            {activeTab === "customersubs" && (() => {
+              // Build sorted list of all available YYYY-MM months across subscriptions + current month
+              const monthSet = new Set<string>([todayIstStr.slice(0, 7)]);
+              customerSubs.forEach((s: any) => {
+                if (s.startDate) monthSet.add(String(s.startDate).slice(0, 7));
+                if (s.endDate) monthSet.add(String(s.endDate).slice(0, 7));
+              });
+              const availableMonths = Array.from(monthSet).filter(Boolean).sort((a, b) => b.localeCompare(a));
+
+              const filteredSubs = customerSubs.filter((sub: any) => {
+                if (subMonthFilter !== "all") {
+                  const sMonth = (sub.startDate || "").slice(0, 7);
+                  const eMonth = (sub.endDate || sub.startDate || "").slice(0, 7);
+                  if (subMonthMode === "started_in") {
+                    if (sMonth !== subMonthFilter) return false;
+                  } else {
+                    if (!(sMonth <= subMonthFilter && eMonth >= subMonthFilter)) return false;
+                  }
+                }
+                if (subStatusFilter !== "all" && sub.status !== subStatusFilter) return false;
+                if (subPlanFilter !== "all") {
+                  const bp = sub.basePlan || sub.mealType || "";
+                  if (subPlanFilter === "lunch" && bp !== "lunch") return false;
+                  if (subPlanFilter === "dinner" && bp !== "dinner") return false;
+                  if (subPlanFilter === "lunch_and_dinner" && bp !== "lunch_and_dinner" && bp !== "complete" && bp !== "both") return false;
+                  if (subPlanFilter === "full" && bp !== "full") return false;
+                }
+                if (subSearch.trim()) {
+                  const q = subSearch.toLowerCase();
+                  const hay = `${sub.customerName || ""} ${sub.customerPhone || ""} ${sub.customerEmail || ""} ${sub.sector || ""} ${sub.address || ""} ${sub.planName || ""}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              });
+
+              const PAGE_SIZE = 15;
+              const totalPages = Math.max(1, Math.ceil(filteredSubs.length / PAGE_SIZE));
+              const safePage = Math.min(subPage, totalPages);
+              const pagedSubs = filteredSubs.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+              const activeInFilter = filteredSubs.filter((s: any) => s.status === "active").length;
+              const lunchDeliveredOnDate = filteredSubs.reduce((sum: number, s: any) => sum + (s.dailyDeliveryMap?.[trackingDate]?.lunch ?? 0), 0);
+              const dinnerDeliveredOnDate = filteredSubs.reduce((sum: number, s: any) => sum + (s.dailyDeliveryMap?.[trackingDate]?.dinner ?? 0), 0);
+
+              return (
+              <div className="bg-white rounded-2xl border border-border p-6 shadow-sm space-y-5">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div>
                     <h2 className="text-xl font-heading font-bold text-foreground flex items-center gap-2">
                       💳 Customer Meal Subscriptions
                       <span className="text-xs bg-primary/10 text-primary font-bold px-2.5 py-0.5 rounded-full">
-                        {customerSubs.length} Total
+                        {filteredSubs.length} Shown / {customerSubs.length} Total
                       </span>
                     </h2>
                     <p className="text-xs text-muted-foreground mt-0.5 font-subheading">
-                      Manage active plans, log daily deliveries, and add offline/cash subscribers
+                      Monthly customer view, independent Lunch/Dinner delivery ticks, meal shifting &amp; multi-meal day counts
                     </p>
                   </div>
                   <div className="flex items-center gap-3">
@@ -1012,20 +1252,137 @@ export default function AdminPage() {
                   </div>
                 </div>
 
+                {/* Monthly Summary KPI Bar */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-gray-50 border border-border rounded-xl p-3">
+                    <p className="text-[11px] text-muted-foreground font-bold uppercase">In Selected View</p>
+                    <p className="text-xl font-heading font-black text-foreground mt-0.5">{filteredSubs.length}</p>
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                    <p className="text-[11px] text-emerald-700 font-bold uppercase">Active Plans</p>
+                    <p className="text-xl font-heading font-black text-emerald-800 mt-0.5">{activeInFilter}</p>
+                  </div>
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    <p className="text-[11px] text-amber-800 font-bold uppercase">🍱 Lunch ({trackingDate})</p>
+                    <p className="text-xl font-heading font-black text-amber-900 mt-0.5">{lunchDeliveredOnDate} Delivered</p>
+                  </div>
+                  <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3">
+                    <p className="text-[11px] text-indigo-800 font-bold uppercase">🍽️ Dinner ({trackingDate})</p>
+                    <p className="text-xl font-heading font-black text-indigo-900 mt-0.5">{dinnerDeliveredOnDate} Delivered</p>
+                  </div>
+                </div>
+
+                {/* Month Tabs + Filters + Delivery Tracking Date */}
+                <div className="bg-gray-50 border border-border rounded-2xl p-4 space-y-3">
+                  {/* Monthly Quick Pills */}
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    <span className="text-[11px] font-bold uppercase text-muted-foreground shrink-0 flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 text-primary" /> Month:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setSubMonthFilter("all"); setSubPage(1); }}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+                        subMonthFilter === "all" ? "bg-primary text-white shadow-xs" : "bg-white border border-border text-foreground hover:bg-gray-100"
+                      }`}
+                    >
+                      All Months
+                    </button>
+                    {availableMonths.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => { setSubMonthFilter(m); setSubPage(1); }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+                          subMonthFilter === m ? "bg-primary text-white shadow-xs" : "bg-white border border-border text-foreground hover:bg-gray-100"
+                        }`}
+                      >
+                        {new Date(`${m}-01`).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Filter Controls Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                    <div className="relative lg:col-span-2">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="text"
+                        placeholder="Search name, phone, sector, plan..."
+                        value={subSearch}
+                        onChange={(e) => { setSubSearch(e.target.value); setSubPage(1); }}
+                        className="w-full pl-9 pr-3 py-2 bg-white border border-border rounded-xl text-xs"
+                      />
+                    </div>
+
+                    <select
+                      value={subMonthMode}
+                      onChange={(e) => { setSubMonthMode(e.target.value as any); setSubPage(1); }}
+                      className="bg-white border border-border rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="active_in">Active During Month</option>
+                      <option value="started_in">Started In Month</option>
+                    </select>
+
+                    <select
+                      value={subStatusFilter}
+                      onChange={(e) => { setSubStatusFilter(e.target.value); setSubPage(1); }}
+                      className="bg-white border border-border rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="active">Active</option>
+                      <option value="paused">Paused</option>
+                      <option value="expired">Expired</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+
+                    <select
+                      value={subPlanFilter}
+                      onChange={(e) => { setSubPlanFilter(e.target.value); setSubPage(1); }}
+                      className="bg-white border border-border rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="all">All Plans</option>
+                      <option value="lunch">Lunch Plan</option>
+                      <option value="dinner">Dinner Plan</option>
+                      <option value="lunch_and_dinner">Lunch &amp; Dinner</option>
+                      <option value="full">Complete Plan</option>
+                    </select>
+
+                    <div className="flex items-center gap-2 bg-white border border-primary/30 rounded-xl px-2.5 py-1.5">
+                      <span className="text-[10px] font-bold text-primary uppercase whitespace-nowrap">Tick Date:</span>
+                      <input
+                        type="date"
+                        value={trackingDate}
+                        onChange={(e) => setTrackingDate(e.target.value)}
+                        className="w-full text-xs font-bold focus:outline-none bg-transparent"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 {loadingSubs ? (
                   <div className="flex justify-center py-10"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>
                 ) : (
                   <div className="space-y-4">
-                    {customerSubs.length === 0 ? <p className="text-center text-muted-foreground py-10">No subscriptions found.</p> : null}
-                    {customerSubs.map(sub => {
+                    {pagedSubs.length === 0 ? <p className="text-center text-muted-foreground py-10">No subscriptions found for this month / filter.</p> : null}
+                    {pagedSubs.map(sub => {
                       const isExpanded = expandedSubId === sub.id;
                       const subLogs = deliveryLogsBySub[sub.id] || [];
                       const isLoadingLogs = loadingLogsSubId === sub.id;
+                      const daySlots = sub.dailyDeliveryMap?.[trackingDate] || {};
+                      const lunchCount = daySlots.lunch ?? 0;
+                      const dinnerCount = daySlots.dinner ?? 0;
+                      const breakfastCount = daySlots.breakfast ?? 0;
+                      const isLunchOnlyPlan = sub.basePlan === "lunch" || sub.mealType === "lunch";
+                      const isDinnerOnlyPlan = sub.basePlan === "dinner" || sub.mealType === "dinner";
+                      const totalMeals = sub.totalMeals || 0;
+                      const usedMeals = sub.usedMeals || 0;
+                      const remainingMeals = totalMeals ? Math.max(0, totalMeals - usedMeals) : null;
 
                       return (
                         <div key={sub.id} className="border border-border rounded-2xl p-5 bg-gray-50 hover:bg-gray-50/80 transition-all space-y-4">
-                          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                            <div className="space-y-1">
+                          <div className="flex flex-col lg:flex-row justify-between items-start gap-4">
+                            <div className="space-y-1.5 flex-1">
                               <div className="flex items-center gap-2.5 flex-wrap">
                                 <span className="font-heading font-bold text-base text-foreground">
                                   {sub.customerName || sub.planName}
@@ -1084,68 +1441,149 @@ export default function AdminPage() {
 
                               <p className="text-[11px] text-muted-foreground">
                                 <strong>Validity:</strong> {new Date(sub.startDate).toLocaleDateString("en-IN")} – {new Date(sub.endDate).toLocaleDateString("en-IN")}
-                                {sub.totalMeals ? ` • ${sub.usedMeals || 0}/${sub.totalMeals} Total Meals Used` : ''}
+                                {totalMeals > 0 ? ` • Used: ${usedMeals}/${totalMeals} • Remaining: ${remainingMeals}` : ''}
+                                {` (🍱 Lunch: ${sub.lunchUsedMeals || 0} | 🍽️ Dinner: ${sub.dinnerUsedMeals || 0})`}
                               </p>
 
-                              {/* Separate Quick Delivery Controls per Meal Type */}
+                              {/* Separate Lunch & Dinner Daily Delivery Ticks + Multi-Meal Count Steppers */}
                               {sub.status === 'active' && (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
-                                  <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mr-1">Mark Today Delivered:</span>
-                                  {(sub.basePlan === 'full' || sub.hasBreakfastAddon) && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickMealDelivery(sub, 'breakfast', 'delivered')}
-                                      className="bg-orange-50 hover:bg-orange-100 text-orange-950 font-bold text-[11px] px-2.5 py-1 rounded-lg border border-orange-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                                      title="Mark Breakfast Delivered"
-                                    >
-                                      🥐 Breakfast ({sub.breakfastUsedMeals || 0}/{sub.breakfastTotalMeals || 26})
-                                    </button>
-                                  )}
-                                  {(sub.basePlan !== 'dinner') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickMealDelivery(sub, 'lunch', 'delivered')}
-                                      className="bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold text-[11px] px-2.5 py-1 rounded-lg border border-amber-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                                      title="Mark Lunch Delivered"
-                                    >
-                                      🍱 Lunch ({sub.lunchUsedMeals || 0}/{sub.lunchTotalMeals || 26})
-                                    </button>
-                                  )}
-                                  {(sub.basePlan !== 'lunch') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickMealDelivery(sub, 'dinner', 'delivered')}
-                                      className="bg-indigo-50 hover:bg-indigo-100 text-indigo-950 font-bold text-[11px] px-2.5 py-1 rounded-lg border border-indigo-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                                      title="Mark Dinner Delivered"
-                                    >
-                                      🍽️ Dinner ({sub.dinnerUsedMeals || 0}/{sub.dinnerTotalMeals || 30})
-                                    </button>
-                                  )}
+                                <div className="pt-2 space-y-2">
+                                  <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                                    Daily Meal Tick &amp; Count for {trackingDate} (Supports Shifting &amp; Multiple Meals):
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2.5">
+                                    {/* BREAKFAST CONTROL (If included) */}
+                                    {(sub.basePlan === 'full' || sub.hasBreakfastAddon) && (
+                                      <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
+                                        breakfastCount > 0 ? "bg-orange-100 border-orange-400 text-orange-950" : "bg-white border-border text-foreground"
+                                      }`}>
+                                        <button
+                                          type="button"
+                                          disabled={updatingSlotKey === `${sub.id}:breakfast`}
+                                          onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount > 0 ? 0 : 1)}
+                                          className="flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <span className={`w-4 h-4 rounded border flex items-center justify-center ${breakfastCount > 0 ? "bg-orange-600 border-orange-600 text-white" : "border-gray-300 bg-white"}`}>
+                                            {breakfastCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
+                                          </span>
+                                          <span>🥐 B&apos;fast</span>
+                                        </button>
+                                        <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
+                                          <button
+                                            type="button"
+                                            disabled={breakfastCount <= 0 || updatingSlotKey === `${sub.id}:breakfast`}
+                                            onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount - 1)}
+                                            className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                          >-</button>
+                                          <span className="w-4 text-center">{breakfastCount}</span>
+                                          <button
+                                            type="button"
+                                            disabled={updatingSlotKey === `${sub.id}:breakfast`}
+                                            onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount + 1)}
+                                            className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                          >+</button>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* LUNCH CONTROL — ALWAYS SHOWN SO SHIFTED DINNER SUBSCRIBERS CAN ALSO BE TICKED */}
+                                    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
+                                      lunchCount > 0 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-white border-border text-foreground"
+                                    }`}>
+                                      <button
+                                        type="button"
+                                        disabled={updatingSlotKey === `${sub.id}:lunch`}
+                                        onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount > 0 ? 0 : 1)}
+                                        className="flex items-center gap-1.5 cursor-pointer"
+                                        title={isDinnerOnlyPlan ? "Mark Lunch Delivered (Shifted from Dinner plan)" : "Toggle Lunch Delivered"}
+                                      >
+                                        <span className={`w-4 h-4 rounded border flex items-center justify-center ${lunchCount > 0 ? "bg-amber-600 border-amber-600 text-white" : "border-gray-300 bg-white"}`}>
+                                          {lunchCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
+                                        </span>
+                                        <span>🍱 Lunch</span>
+                                        {isDinnerOnlyPlan && (
+                                          <span className="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded uppercase">Shift</span>
+                                        )}
+                                      </button>
+                                      <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
+                                        <button
+                                          type="button"
+                                          disabled={lunchCount <= 0 || updatingSlotKey === `${sub.id}:lunch`}
+                                          onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount - 1)}
+                                          className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                        >-</button>
+                                        <span className="w-4 text-center">{lunchCount}</span>
+                                        <button
+                                          type="button"
+                                          disabled={updatingSlotKey === `${sub.id}:lunch`}
+                                          onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount + 1)}
+                                          className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                        >+</button>
+                                      </div>
+                                    </div>
+
+                                    {/* DINNER CONTROL — ALWAYS SHOWN SO SHIFTED LUNCH SUBSCRIBERS & MULTI-DINNER ORDERS WORK */}
+                                    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
+                                      dinnerCount > 0 ? "bg-indigo-100 border-indigo-400 text-indigo-950" : "bg-white border-border text-foreground"
+                                    }`}>
+                                      <button
+                                        type="button"
+                                        disabled={updatingSlotKey === `${sub.id}:dinner`}
+                                        onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount > 0 ? 0 : 1)}
+                                        className="flex items-center gap-1.5 cursor-pointer"
+                                        title={isLunchOnlyPlan ? "Mark Dinner Delivered (Shifted from Lunch plan)" : "Toggle Dinner Delivered"}
+                                      >
+                                        <span className={`w-4 h-4 rounded border flex items-center justify-center ${dinnerCount > 0 ? "bg-indigo-600 border-indigo-600 text-white" : "border-gray-300 bg-white"}`}>
+                                          {dinnerCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
+                                        </span>
+                                        <span>🍽️ Dinner</span>
+                                        {isLunchOnlyPlan && (
+                                          <span className="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded uppercase">Shift</span>
+                                        )}
+                                      </button>
+                                      <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
+                                        <button
+                                          type="button"
+                                          disabled={dinnerCount <= 0 || updatingSlotKey === `${sub.id}:dinner`}
+                                          onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount - 1)}
+                                          className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                        >-</button>
+                                        <span className="w-4 text-center">{dinnerCount}</span>
+                                        <button
+                                          type="button"
+                                          disabled={updatingSlotKey === `${sub.id}:dinner`}
+                                          onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount + 1)}
+                                          className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
+                                        >+</button>
+                                      </div>
+                                    </div>
+                                  </div>
                                 </div>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-2 w-full md:w-auto">
+                            <div className="flex items-center gap-2 w-full lg:w-auto shrink-0">
                               <button
                                 onClick={() => {
                                   setActiveSubForDelivery(sub);
                                   setDeliveryForm({
-                                    date: new Date().toISOString().split("T")[0],
+                                    date: trackingDate,
                                     mealType: "all",
                                     status: "delivered",
+                                    quantity: 1,
                                     notes: "",
                                     notifyCustomer: Boolean(sub.customerEmail)
                                   });
                                   setShowDeliveryModal(true);
                                 }}
-                                className="flex-1 md:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                                className="flex-1 lg:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-colors"
                               >
-                                <Utensils className="w-3.5 h-3.5" /> Log Custom Delivery
+                                <Utensils className="w-3.5 h-3.5" /> Log Custom
                               </button>
 
                               <button
                                 onClick={() => toggleSubDeliveryLogs(sub.id)}
-                                className="flex-1 md:flex-initial bg-white border border-border hover:bg-gray-100 text-foreground text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                                className="flex-1 lg:flex-initial bg-white border border-border hover:bg-gray-100 text-foreground text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors"
                               >
                                 <History className="w-3.5 h-3.5 text-muted-foreground" />
                                 <span>{isExpanded ? "Hide Logs" : "View Logs"}</span>
@@ -1180,6 +1618,11 @@ export default function AdminPage() {
                                         <span className="font-bold text-foreground">
                                           {new Date(log.date).toLocaleDateString("en-IN", { weekday: 'short', day: 'numeric', month: 'short' })}
                                         </span>
+                                        {log.mealType && (
+                                          <span className="ml-2 font-bold uppercase text-[10px] bg-gray-100 px-1.5 py-0.5 rounded">
+                                            {log.mealType}{log.quantity && log.quantity > 1 ? ` ×${log.quantity}` : ''}
+                                          </span>
+                                        )}
                                         {log.notes && <span className="text-muted-foreground ml-2">({log.notes})</span>}
                                       </div>
                                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -1198,10 +1641,38 @@ export default function AdminPage() {
                         </div>
                       );
                     })}
+
+                    {/* Pagination Controls */}
+                    {totalPages > 1 && (
+                      <div className="flex items-center justify-between pt-3 border-t border-border">
+                        <span className="text-xs text-muted-foreground font-bold">
+                          Page {safePage} of {totalPages}
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={safePage <= 1}
+                            onClick={() => setSubPage(p => Math.max(1, p - 1))}
+                            className="px-3 py-1.5 rounded-lg border border-border text-xs font-bold disabled:opacity-40 hover:bg-gray-100"
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            disabled={safePage >= totalPages}
+                            onClick={() => setSubPage(p => Math.min(totalPages, p + 1))}
+                            className="px-3 py-1.5 rounded-lg border border-border text-xs font-bold disabled:opacity-40 hover:bg-gray-100"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* ── COUPONS TAB ── */}
             {activeTab === "coupons" && (
@@ -1260,6 +1731,90 @@ export default function AdminPage() {
             {/* ── MENU TAB ── */}
             {activeTab === "menu" && (
               <div className="space-y-8">
+                {/* Push Daily Menu Email to Customers + Thali Selections */}
+                <div className="bg-white rounded-2xl border border-primary/20 p-6 shadow-sm space-y-5">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-lg font-heading font-bold text-foreground flex items-center gap-2">
+                        📧 Push Daily Menu Email to Customers
+                      </h2>
+                      <p className="text-xs text-muted-foreground font-subheading mt-0.5">
+                        Send Today&apos;s Lunch or Dinner menu by email with a button for customers to choose their Thali items. (Save Changes first if you edited the menu below!)
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <select
+                        value={menuEmailAudience}
+                        onChange={(e) => setMenuEmailAudience(e.target.value as any)}
+                        className="border border-border rounded-xl px-3 py-2 text-xs font-bold bg-gray-50"
+                      >
+                        <option value="subscribers">Active Subscribers Only</option>
+                        <option value="all">All Registered Customers</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={sendingMenuEmail !== null}
+                        onClick={() => handlePushDailyMenuEmail("lunch")}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                      >
+                        {sendingMenuEmail === "lunch" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                        Push Lunch Menu Email
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sendingMenuEmail !== null}
+                        onClick={() => handlePushDailyMenuEmail("dinner")}
+                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                      >
+                        {sendingMenuEmail === "dinner" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                        Push Dinner Menu Email
+                      </button>
+                    </div>
+                  </div>
+                  {menuEmailMsg && (
+                    <div className={`p-3 rounded-xl text-xs font-bold ${menuEmailMsg.startsWith("✅") ? "bg-green-50 text-green-800 border border-green-200" : "bg-red-50 text-red-700 border border-red-200"}`}>
+                      {menuEmailMsg}
+                    </div>
+                  )}
+
+                  {/* Customer Thali Selections Received Today */}
+                  <div className="pt-4 border-t border-border space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-heading font-bold text-foreground">
+                        🍛 Today&apos;s Customer Thali Selections ({thaliSelections.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => fetchThaliSelections(creds.u, creds.p)}
+                        className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${loadingThaliSelections ? "animate-spin" : ""}`} /> Refresh
+                      </button>
+                    </div>
+                    {thaliSelections.length === 0 ? (
+                      <p className="text-xs text-muted-foreground italic">No custom thali selections submitted today yet.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {thaliSelections.map((sel: any) => (
+                          <div key={sel.id} className="p-3.5 rounded-xl bg-orange-50/50 border border-orange-200 text-xs space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-foreground">{sel.customerName}</span>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${sel.mealType === "dinner" ? "bg-indigo-100 text-indigo-800" : "bg-amber-100 text-amber-800"}`}>
+                                {sel.mealType}
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">{sel.customerEmail}{sel.customerPhone ? ` • ${sel.customerPhone}` : ""}</p>
+                            <p className="font-semibold text-orange-950">Sabjis: {(sel.selectedSabjis || []).join(", ")}</p>
+                            {sel.breadOrRice && <p className="text-foreground/80">Base: {sel.breadOrRice}</p>}
+                            {sel.extras?.length > 0 && <p className="text-emerald-800">Extras: {sel.extras.join(", ")}</p>}
+                            {sel.notes && <p className="italic text-muted-foreground">Note: {sel.notes}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 {(["yesterdayMenu", "todayMenu"] as const).map((dayKey) => (
                   <div key={dayKey} className="bg-white rounded-2xl border border-border p-6 shadow-sm">
                     <div className="flex items-center justify-between mb-6">
@@ -1624,7 +2179,7 @@ export default function AdminPage() {
                   <Field label="WhatsApp Number (with country code, no +)" value={data.settings?.whatsapp || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, whatsapp: v } }))} />
                   <Field label="Location / Address" value={data.settings?.location || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, location: v } }))} />
                   <Field label="Business Hours" value={data.settings?.hours || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, hours: v } }))} />
-                  <Field label="Delivery Charge Range (e.g. ₹5 – ₹20)" value={data.settings?.deliveryRange || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, deliveryRange: v } }))} />
+                  <Field label="Delivery Charge Range (e.g. ₹10 – ₹30)" value={data.settings?.deliveryRange || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, deliveryRange: v } }))} />
                   <Field label="Delivery Radius (e.g. 5-7 KM)" value={data.settings?.deliveryRadius || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, deliveryRadius: v } }))} />
                   <Field label="Service Areas (e.g. Sectors 106, 133, 135)" value={data.settings?.serviceAreas || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, serviceAreas: v } }))} />
                   <Field label="UPI ID (for online payments)" value={data.settings?.upiId || ""} onChange={v => setData((d: SiteData) => ({ ...d, settings: { ...d.settings, upiId: v } }))} />
@@ -1862,15 +2417,9 @@ export default function AdminPage() {
                           onChange={e => setOfflineForm({ ...offlineForm, sector: e.target.value })}
                           className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-primary bg-white"
                         >
-                          <option value="106">Sector 106</option>
-                          <option value="104">Sector 104</option>
-                          <option value="107">Sector 107</option>
-                          <option value="108">Sector 108</option>
-                          <option value="82">Sector 82</option>
-                          <option value="93">Sector 93</option>
-                          <option value="133">Sector 133</option>
-                          <option value="101">Sector 101</option>
-                          <option value="135">Sector 135</option>
+                          {SECTOR_OPTIONS.map(s => (
+                            <option key={s.value} value={s.value}>{s.label}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -1932,15 +2481,9 @@ export default function AdminPage() {
                               })}
                               className="w-full border border-border bg-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary"
                             >
-                              <option value="106">Sector 106</option>
-                              <option value="104">Sector 104</option>
-                              <option value="107">Sector 107</option>
-                              <option value="108">Sector 108</option>
-                              <option value="82">Sector 82</option>
-                              <option value="93">Sector 93</option>
-                              <option value="133">Sector 133</option>
-                              <option value="101">Sector 101</option>
-                              <option value="135">Sector 135</option>
+                              {SECTOR_OPTIONS.map(s => (
+                                <option key={s.value} value={s.value}>{s.label}</option>
+                              ))}
                             </select>
                           </div>
                           <div>
@@ -1993,15 +2536,9 @@ export default function AdminPage() {
                               })}
                               className="w-full border border-border bg-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary"
                             >
-                              <option value="106">Sector 106</option>
-                              <option value="104">Sector 104</option>
-                              <option value="107">Sector 107</option>
-                              <option value="108">Sector 108</option>
-                              <option value="82">Sector 82</option>
-                              <option value="93">Sector 93</option>
-                              <option value="133">Sector 133</option>
-                              <option value="101">Sector 101</option>
-                              <option value="135">Sector 135</option>
+                              {SECTOR_OPTIONS.map(s => (
+                                <option key={s.value} value={s.value}>{s.label}</option>
+                              ))}
                             </select>
                           </div>
                           <div>
@@ -2054,15 +2591,9 @@ export default function AdminPage() {
                               })}
                               className="w-full border border-border bg-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-primary"
                             >
-                              <option value="106">Sector 106</option>
-                              <option value="104">Sector 104</option>
-                              <option value="107">Sector 107</option>
-                              <option value="108">Sector 108</option>
-                              <option value="82">Sector 82</option>
-                              <option value="93">Sector 93</option>
-                              <option value="133">Sector 133</option>
-                              <option value="101">Sector 101</option>
-                              <option value="135">Sector 135</option>
+                              {SECTOR_OPTIONS.map(s => (
+                                <option key={s.value} value={s.value}>{s.label}</option>
+                              ))}
                             </select>
                           </div>
                           <div>
@@ -2170,29 +2701,36 @@ export default function AdminPage() {
                     className="w-full border border-border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-primary bg-white font-bold"
                   >
                     <option value="all">✨ All Included Meals</option>
-                    {(activeSubForDelivery.basePlan === 'full' || activeSubForDelivery.hasBreakfastAddon) && (
-                      <option value="breakfast">🥐 Breakfast</option>
-                    )}
-                    {activeSubForDelivery.basePlan !== 'dinner' && (
-                      <option value="lunch">🍱 Lunch</option>
-                    )}
-                    {activeSubForDelivery.basePlan !== 'lunch' && (
-                      <option value="dinner">🍽️ Dinner</option>
-                    )}
+                    <option value="breakfast">🥐 Breakfast</option>
+                    <option value="lunch">🍱 Lunch</option>
+                    <option value="dinner">🍽️ Dinner</option>
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-foreground mb-1">Delivery Status</label>
-                  <select
-                    value={deliveryForm.status}
-                    onChange={e => setDeliveryForm({ ...deliveryForm, status: e.target.value })}
-                    className="w-full border border-border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-primary bg-white font-bold"
-                  >
-                    <option value="delivered">✅ Delivered (Deducts 1 meal)</option>
-                    <option value="skipped">⏸️ Skipped / Customer on leave</option>
-                    <option value="issue">❌ Delivery Issue / Not delivered</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-foreground mb-1">Delivery Status</label>
+                    <select
+                      value={deliveryForm.status}
+                      onChange={e => setDeliveryForm({ ...deliveryForm, status: e.target.value })}
+                      className="w-full border border-border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-primary bg-white font-bold"
+                    >
+                      <option value="delivered">✅ Delivered</option>
+                      <option value="skipped">⏸️ Skipped</option>
+                      <option value="issue">❌ Issue</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-foreground mb-1">Meal Count (Qty)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={deliveryForm.quantity}
+                      onChange={e => setDeliveryForm({ ...deliveryForm, quantity: Math.max(1, Number(e.target.value) || 1) })}
+                      className="w-full border border-border rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-primary font-bold"
+                    />
+                  </div>
                 </div>
 
                 <div>

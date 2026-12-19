@@ -1,51 +1,22 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import QRCode from "react-qr-code";
-import { X, Minus, Plus, ShoppingBag, Trash2, MapPin, ChevronDown, CheckCircle, Clock, AlertTriangle } from "lucide-react";
+import { X, Minus, Plus, ShoppingBag, Trash2, MapPin, ChevronDown, CheckCircle, Clock, AlertTriangle, Navigation, RefreshCw } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useSiteData } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 import { getDeliveryTimingState, validateOrderDeliveryTime, type TimingState } from "@/lib/delivery-timing";
+import {
+  SECTOR_OPTIONS,
+  SECTOR_CHARGES,
+  KITCHEN_ORIGIN,
+  getDistanceKm,
+  getDeliveryChargeByDistance,
+} from "@/lib/delivery-locations";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
-
-// Sector → base delivery charge mapping
-const SECTOR_CHARGES: Record<string, number> = {
-  "106": 5,
-  "104": 7,
-  "107": 7,
-  "108": 10,
-  "82":  10,
-  "93":  10,
-  "133": 10,
-  "101": 12,
-  "135": 15,
-};
-
-const SECTOR_OPTIONS = [
-  { value: "106", label: "Sector 106", charge: 5 },
-  { value: "104", label: "Sector 104", charge: 7 },
-  { value: "107", label: "Sector 107", charge: 7 },
-  { value: "108", label: "Sector 108", charge: 10 },
-  { value: "82",  label: "Sector 82",  charge: 10 },
-  { value: "93",  label: "Sector 93",  charge: 10 },
-  { value: "133", label: "Sector 133", charge: 10 },
-  { value: "101", label: "Sector 101", charge: 12 },
-  { value: "135", label: "Sector 135", charge: 15 },
-];
-
-function getDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
-  const R = 6371; // km
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-            Math.sin(dLon/2) * Math.sin(dLon/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-  return R * c;
-}
 
 export function CartDrawer() {
   const { siteData } = useSiteData();
@@ -76,9 +47,41 @@ export function CartDrawer() {
     notes: "", customFields: {} as Record<string, string>
   });
 
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [distance, setDistance] = useState<number | null>(null);
   const [locationError, setLocationError] = useState<string>("");
   const [isLocating, setIsLocating] = useState(false);
+
+  const requestLocation = useCallback(() => {
+    setLocationError("");
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationError("Geolocation is not supported by your browser.");
+      return;
+    }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const dist = getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, lat, lng);
+        setCoords({ lat, lng });
+        setDistance(dist);
+        setLocationError("");
+        setIsLocating(false);
+      },
+      (err) => {
+        const msg =
+          err.code === err.PERMISSION_DENIED
+            ? "Location access denied. Please allow Location permission in your browser settings to place an order."
+            : "Could not fetch your GPS location. Please enable GPS/Location and tap Retry.";
+        setCoords(null);
+        setDistance(null);
+        setLocationError(msg);
+        setIsLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+    );
+  }, []);
 
   // Live timer to update delivery time dynamically every 30 seconds
   useEffect(() => {
@@ -129,34 +132,15 @@ export function CartDrawer() {
   }, [user, isCartOpen]);
 
   useEffect(() => {
-    if (step === "form" && distance === null && !locationError) {
-      setIsLocating(true);
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const dist = getDistance(28.5355, 77.3910, pos.coords.latitude, pos.coords.longitude);
-            setDistance(dist);
-            setIsLocating(false);
-          },
-          (err) => {
-            setLocationError("Could not fetch location. Please select sector manually.");
-            setIsLocating(false);
-          }
-        );
-      } else {
-        setLocationError("Geolocation not supported.");
-        setIsLocating(false);
-      }
+    if (step === "form" && !coords && !isLocating && !locationError) {
+      requestLocation();
     }
-  }, [step, distance, locationError]);
+  }, [step, coords, isLocating, locationError, requestLocation]);
 
-  // Sector-based delivery charge lookup
-  let sectorBaseCharge = SECTOR_CHARGES[form.sector] ?? 10;
+  // Sector-based / GPS-based delivery charge lookup (₹10 / ₹20 / ₹30 tiers)
+  let sectorBaseCharge = SECTOR_CHARGES[form.sector] ?? 20;
   if (distance !== null) {
-    if (distance <= 4) sectorBaseCharge = 5;
-    else if (distance <= 7) sectorBaseCharge = 10;
-    else if (distance <= 10) sectorBaseCharge = 15;
-    else sectorBaseCharge = -1; // -1 indicates not deliverable
+    sectorBaseCharge = getDeliveryChargeByDistance(distance);
   }
 
   const isDeliverable = sectorBaseCharge !== -1;
@@ -167,7 +151,7 @@ export function CartDrawer() {
   let discountMsg = "";
   if (useLoyalty) {
     discountRatio = 1;
-    discountMsg = "🎉 Loyalty 5th Meal Reward: FREE Delivery + 15% OFF!";
+    discountMsg = "🎉 4-Day Streak Reward: FREE Delivery + 15% OFF!";
   } else if (totalPrice >= 400) {
     discountRatio = 1;
     discountMsg = "🚀 You unlocked FREE delivery!";
@@ -216,6 +200,12 @@ export function CartDrawer() {
       return;
     }
 
+    if (!coords) {
+      toast.error("Location access is mandatory. Please allow your location first.");
+      requestLocation();
+      return;
+    }
+
     setIsSubmitting(true);
     const idempotencyKey = crypto.randomUUID();
 
@@ -245,6 +235,7 @@ export function CartDrawer() {
           notes: form.notes,
           useLoyaltyReward: useLoyalty,
           customFields: form.customFields,
+          location: { lat: coords.lat, lng: coords.lng },
           idempotencyKey
         }),
       });
@@ -253,6 +244,10 @@ export function CartDrawer() {
 
       if (!res.ok) {
         throw new Error(data.error || "Failed to place order");
+      }
+
+      if (!data.whatsappSentServer && data.whatsappUrl) {
+        window.open(data.whatsappUrl, "_blank", "noopener,noreferrer");
       }
 
       clearCart();
@@ -482,7 +477,7 @@ export function CartDrawer() {
                               className="w-4 h-4 rounded text-primary focus:ring-primary"
                             />
                             <span className="text-xs font-bold text-amber-900">
-                              🎉 5th Meal Reward (15% OFF + Free Delivery)
+                              🎉 4-Day Streak Reward (15% OFF + Free Delivery)
                             </span>
                           </div>
                           {useLoyalty && (
@@ -567,7 +562,7 @@ export function CartDrawer() {
                   <div className="grid grid-cols-2 gap-3">
                     {/* Sector Dropdown */}
                     <div>
-                      <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Location *</label>
+                      <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Sector (5 km Radius) *</label>
                       <div className="relative">
                         <select
                           value={form.sector}
@@ -582,11 +577,6 @@ export function CartDrawer() {
                         </select>
                         <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                       </div>
-                      {locationError ? (
-                        <p className="text-[10px] text-red-500 mt-1">{locationError}</p>
-                      ) : isLocating ? (
-                        <p className="text-[10px] text-muted-foreground mt-1">Locating...</p>
-                      ) : null}
                     </div>
                     {/* Deliver To */}
                     <div>
@@ -603,6 +593,52 @@ export function CartDrawer() {
                         </select>
                         <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                       </div>
+                    </div>
+                  </div>
+
+                  {/* Mandatory Live GPS Location Verification */}
+                  <div className={`rounded-xl p-3 border text-xs ${
+                    coords
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-amber-50 border-amber-300 text-amber-950"
+                  }`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Navigation className={`w-4 h-4 shrink-0 ${coords ? "text-emerald-600" : "text-amber-700"}`} />
+                        <div>
+                          <p className="font-bold">
+                            {coords
+                              ? `Exact Location Captured (${distance} km from Kitchen)`
+                              : isLocating
+                                ? "Fetching your exact GPS location..."
+                                : "Exact GPS Location Required *"}
+                          </p>
+                          {locationError ? (
+                            <p className="text-[11px] text-red-600 font-semibold mt-0.5">{locationError}</p>
+                          ) : coords ? (
+                            <p className="text-[11px] text-emerald-700 mt-0.5">
+                              Delivery charge calculated accurately from your live pin.
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-amber-800 mt-0.5">
+                              Please allow browser location permission to enable order placement.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={requestLocation}
+                        disabled={isLocating}
+                        className={`px-3 py-1.5 rounded-lg font-bold text-[11px] shrink-0 flex items-center gap-1 transition-colors ${
+                          coords
+                            ? "bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                            : "bg-primary text-white hover:bg-primary/90"
+                        }`}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isLocating ? "animate-spin" : ""}`} />
+                        {coords ? "Refresh" : "Allow Location"}
+                      </button>
                     </div>
                   </div>
 
@@ -819,11 +855,16 @@ export function CartDrawer() {
                     return (
                       <button
                         onClick={handleOrder}
-                        disabled={!form.name || !form.phone || !form.address || !isDeliverable || isSubmitting || !isTimeAllowed}
+                        disabled={!form.name || !form.phone || !form.address || !coords || !isDeliverable || isSubmitting || !isTimeAllowed}
                         className="w-full bg-primary text-white font-bold py-4 rounded-xl text-lg shadow-lg hover:bg-primary/90 transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {isSubmitting ? (
                           <span className="flex items-center gap-2">Processing...</span>
+                        ) : !coords ? (
+                          <span className="flex items-center gap-2 text-base">
+                            <Navigation className="w-5 h-5" />
+                            Allow Location to Order
+                          </span>
                         ) : !isTimeAllowed ? (
                           <span className="flex items-center gap-2 text-base">
                             <AlertTriangle className="w-5 h-5" />

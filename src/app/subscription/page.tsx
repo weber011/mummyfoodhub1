@@ -11,18 +11,7 @@ import {
 import Link from "next/link";
 import { useSiteData } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
-
-const SECTOR_OPTIONS = [
-  { value: "106", label: "Sector 106" },
-  { value: "104", label: "Sector 104" },
-  { value: "107", label: "Sector 107" },
-  { value: "108", label: "Sector 108" },
-  { value: "82",  label: "Sector 82" },
-  { value: "93",  label: "Sector 93" },
-  { value: "133", label: "Sector 133" },
-  { value: "101", label: "Sector 101" },
-  { value: "135", label: "Sector 135" },
-];
+import { SECTOR_OPTIONS } from "@/lib/delivery-locations";
 
 const DEFAULT_PLANS = [
   {
