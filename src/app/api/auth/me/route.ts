@@ -19,6 +19,15 @@ export async function GET(req: NextRequest) {
       phone: user.phone,
       role: user.role,
       hasPlacedOrder: user.hasPlacedOrder,
+      address: user.address,
+      sector: user.sector,
+      landmark: user.landmark,
+      deliveryType: user.deliveryType,
+      deliveryPreference: user.deliveryPreference,
+      deliveryInstructions: user.deliveryInstructions,
+      location: user.location,
+      savedAddresses: user.savedAddresses || [],
+      defaultAddressId: user.defaultAddressId,
     },
   });
 }

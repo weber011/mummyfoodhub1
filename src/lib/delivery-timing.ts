@@ -182,3 +182,94 @@ export function validateOrderDeliveryTime(selectedDeliveryTime: string): { valid
 
   return { valid: true };
 }
+
+export const ADVANCE_ORDER_MIN_HOURS = 12;
+
+export function getIstDateStringToday(customDate?: Date): string {
+  const ist = customDate || getIstDate();
+  const y = ist.getFullYear();
+  const m = String(ist.getMonth() + 1).padStart(2, '0');
+  const d = String(ist.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysToIstDate(baseDateStr: string, offsetDays: number): string {
+  const [y, m, d] = baseDateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + offsetDays));
+  return dt.toISOString().split('T')[0];
+}
+
+export function getUpcomingOrderDates(days: number = 4): Array<{ date: string; label: string; isToday: boolean }> {
+  const todayStr = getIstDateStringToday();
+  const result: Array<{ date: string; label: string; isToday: boolean }> = [];
+  for (let i = 0; i < days; i++) {
+    const dStr = addDaysToIstDate(todayStr, i);
+    const dt = new Date(`${dStr}T12:00:00+05:30`);
+    const label =
+      i === 0
+        ? `Today (${dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })})`
+        : i === 1
+          ? `Tomorrow (${dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })})`
+          : dt.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+    result.push({ date: dStr, label, isToday: i === 0 });
+  }
+  return result;
+}
+
+/**
+ * Returns exact IST timestamp (epoch ms) for the scheduled slot start:
+ * Lunch starts 12:30 PM IST; Dinner starts 8:00 PM IST.
+ */
+export function getSlotStartEpochMs(dateStr: string, slot: 'lunch' | 'dinner'): number {
+  const hhmm = slot === 'dinner' ? '20:00:00' : '12:30:00';
+  return new Date(`${dateStr}T${hhmm}+05:30`).getTime();
+}
+
+/**
+ * Checks whether ordering for `dateStr` + `slot` is at least 12 hours in advance
+ * and therefore qualifies for 50% OFF delivery charges.
+ */
+export function isAdvanceHalfDeliveryEligible(
+  dateStr?: string,
+  slot?: 'lunch' | 'dinner' | string,
+  nowMs: number = Date.now()
+): { eligible: boolean; hoursInAdvance: number } {
+  if (!dateStr) return { eligible: false, hoursInAdvance: 0 };
+  const resolvedSlot: 'lunch' | 'dinner' = String(slot || '').toLowerCase().includes('dinner') ? 'dinner' : 'lunch';
+  const targetMs = getSlotStartEpochMs(dateStr, resolvedSlot);
+  if (Number.isNaN(targetMs)) return { eligible: false, hoursInAdvance: 0 };
+  const diffHours = (targetMs - nowMs) / (1000 * 60 * 60);
+  return {
+    eligible: diffHours >= ADVANCE_ORDER_MIN_HOURS,
+    hoursInAdvance: Math.max(0, Math.round(diffHours * 10) / 10),
+  };
+}
+
+/**
+ * Validates scheduledDate + slot ordering:
+ * - If date is Today, delegates to live IST Lunch/Dinner cutoffs.
+ * - If date is Future (> Today and <= 14 days ahead), ordering is always open!
+ */
+export function validateScheduledOrderDelivery(
+  selectedDeliveryTime: string,
+  scheduledDate?: string,
+  scheduledSlot?: 'lunch' | 'dinner'
+): { valid: boolean; reason?: string; resolvedDate: string; resolvedSlot: 'lunch' | 'dinner' } {
+  const todayStr = getIstDateStringToday();
+  const targetDate = scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ? scheduledDate : todayStr;
+  const inferredSlot: 'lunch' | 'dinner' =
+    scheduledSlot || (String(selectedDeliveryTime || '').toLowerCase().includes('dinner') ? 'dinner' : 'lunch');
+
+  if (targetDate < todayStr) {
+    return { valid: false, reason: 'Cannot schedule delivery in the past.', resolvedDate: targetDate, resolvedSlot: inferredSlot };
+  }
+  if (targetDate === todayStr) {
+    const check = validateOrderDeliveryTime(selectedDeliveryTime || inferredSlot);
+    return { ...check, resolvedDate: targetDate, resolvedSlot: inferredSlot };
+  }
+  const maxFuture = addDaysToIstDate(todayStr, 14);
+  if (targetDate > maxFuture) {
+    return { valid: false, reason: 'Advance orders can be scheduled up to 14 days ahead.', resolvedDate: targetDate, resolvedSlot: inferredSlot };
+  }
+  return { valid: true, resolvedDate: targetDate, resolvedSlot: inferredSlot };
+}

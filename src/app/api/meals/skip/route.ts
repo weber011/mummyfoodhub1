@@ -4,11 +4,12 @@ import { getUserById } from '@/lib/auth';
 import { redisGet } from '@/lib/redis';
 import type { UserSubscription, MealSchedule } from '@/lib/types';
 import { createMealSchedule, getMealById, getMealForDate, getMealForToday } from '@/lib/meals';
-import { validateSkipEligibility, recordMealSkip } from '@/lib/meal-skip';
+import { validateSkipEligibility, recordMealSkip, recordMultiDaySkip } from '@/lib/meal-skip';
 import { sendSkipConfirmationEmail, sendAdminSkipNotificationEmail } from '@/lib/email';
 import { createNotification } from '@/lib/notifications';
 import { getSubscriptionBalance } from '@/lib/subscriptions';
 import { formatCutoffTime, getIstDateString } from '@/lib/settings';
+import { getIstDateStringToday } from '@/lib/delivery-timing';
 
 /**
  * POST /api/meals/skip
@@ -32,8 +33,84 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { mealId, subscriptionId, mealType, date, targetDate, reason } = body;
-    const reqDate = date || targetDate || getIstDateString();
+    const { mealId, subscriptionId, mealType, date, targetDate, startDate, days, multiDay, reason } = body;
+    const reqDate = startDate || date || targetDate || getIstDateStringToday();
+
+    // Multi-day / range skip branch (e.g., Skip next 5 days without clicking daily)
+    if (multiDay || Number(days) > 1 || mealType === 'all') {
+      if (!subscriptionId) {
+        return NextResponse.json({ error: 'subscriptionId is required for multi-day leave.' }, { status: 400 });
+      }
+      const sub = await redisGet<UserSubscription>(`subscription:${subscriptionId}`);
+      if (!sub) {
+        return NextResponse.json({ error: 'Subscription not found.' }, { status: 404 });
+      }
+      if (sub.userId !== session.userId && session.role !== 'admin') {
+        return NextResponse.json({ error: 'Unauthorized access to subscription.' }, { status: 403 });
+      }
+
+      const numDays = Math.max(1, Math.min(30, Number(days) || 1));
+      const mTypeChoice: 'lunch' | 'dinner' | 'all' =
+        mealType === 'lunch' || mealType === 'dinner' ? mealType : 'all';
+
+      const multiResult = await recordMultiDaySkip({
+        subscription: sub,
+        userId: session.userId,
+        startDate: reqDate,
+        days: numDays,
+        mealType: mTypeChoice,
+        reason,
+        isAdmin: session.role === 'admin',
+      });
+
+      if (!multiResult.success) {
+        return NextResponse.json({ error: multiResult.reason || 'Could not apply multi-day skip.' }, { status: 400 });
+      }
+
+      const updatedSub = (await redisGet<UserSubscription>(`subscription:${sub.id}`)) || sub;
+      const balance = getSubscriptionBalance(updatedSub);
+      const dateRangeText =
+        multiResult.skippedDates.length > 1
+          ? `${multiResult.skippedDates[0]} to ${multiResult.skippedDates[multiResult.skippedDates.length - 1]}`
+          : multiResult.skippedDates[0];
+
+      Promise.allSettled([
+        sendSkipConfirmationEmail(user.email, user.name, {
+          mealType: mTypeChoice === 'dinner' ? 'dinner' : 'lunch',
+          date: `${dateRangeText} (${multiResult.skippedCount} meals)`,
+          menu: `${numDays}-day leave`,
+          totalMeals: balance.totalMeals,
+          usedMeals: balance.usedMeals,
+          skippedMeals: balance.skippedMeals,
+          remainingMeals: balance.remainingMeals,
+        }),
+        sendAdminSkipNotificationEmail({
+          customerName: user.name,
+          customerPhone: user.phone || updatedSub.customerPhone,
+          mealType: mTypeChoice === 'dinner' ? 'dinner' : 'lunch',
+          date: `${dateRangeText} (${multiResult.skippedCount} meals)`,
+          subscriptionId: updatedSub.id,
+          planName: updatedSub.planName,
+          remainingMeals: balance.remainingMeals,
+          deliveryPreference: updatedSub.deliveryPreference,
+        }),
+        createNotification(
+          session.userId,
+          'meal_skip_confirmed',
+          `Leave Confirmed (${multiResult.skippedDates.length} Day${multiResult.skippedDates.length > 1 ? 's' : ''}) ❤️`,
+          `Skipped ${multiResult.skippedCount} meal(s) from ${dateRangeText}. Remaining balance stays ${balance.remainingMeals} meals.`,
+          undefined
+        ),
+      ]).catch(console.error);
+
+      return NextResponse.json({
+        success: true,
+        message: `Skipped ${multiResult.skippedCount} meal(s) across ${multiResult.skippedDates.length} day(s) (${dateRangeText}). None of your meals were deducted!`,
+        skippedCount: multiResult.skippedCount,
+        skippedDates: multiResult.skippedDates,
+        balance,
+      });
+    }
 
     let targetMeal: MealSchedule | null = null;
     let targetSub: UserSubscription | null = null;

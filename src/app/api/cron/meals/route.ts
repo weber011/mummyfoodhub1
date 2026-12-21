@@ -66,13 +66,15 @@ export async function GET(req: NextRequest) {
       const user = await getUserById(sub.userId);
       if (!user) continue;
 
-      // Expiry calculation
-      const end = new Date(sub.endDate);
-      const diffDays = Math.ceil((end.getTime() - ist.getTime()) / (1000 * 60 * 60 * 24));
+      // Exact IST calendar date expiry check (never prematurely expire on final day or at 30 days)
+      const [ey, em, ed] = (sub.endDate || today).split('-').map(Number);
+      const [cy, cm, cd] = today.split('-').map(Number);
+      const diffDays = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(cy, cm - 1, cd)) / 86400000);
 
-      // Expire overdue subscriptions
-      if (diffDays < 0) {
-        await updateSubscription(sub.id, { status: 'expired' });
+      // Expire overdue subscriptions strictly after endDate passes
+      if (sub.endDate && today > sub.endDate) {
+        const expiredMeals = Math.max(0, (sub.totalMeals ?? 0) - (sub.usedMeals ?? 0));
+        await updateSubscription(sub.id, { status: 'expired', expiredMeals });
         sendSubscriptionExpiredEmail(user.email, user.name, sub).catch(console.error);
         createNotification(user.id, 'subscription_expired', 'Subscription Expired', `Your ${sub.planName} validity has ended.`).catch(console.error);
         continue;

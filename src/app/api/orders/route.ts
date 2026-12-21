@@ -6,10 +6,11 @@ import { sendOrderPlacedEmail, sendOwnerNewOrderEmail } from '@/lib/email';
 import { getActiveSubscription } from '@/lib/subscriptions';
 import { createNotification } from '@/lib/notifications';
 import { redisGet, redisSet } from '@/lib/redis';
-import { validateOrderDeliveryTime } from '@/lib/delivery-timing';
-import { buildGoogleMapsUrl, getDistanceKm, KITCHEN_ORIGIN, MAX_DELIVERY_RADIUS_KM } from '@/lib/delivery-locations';
+import { randomUUID } from 'crypto';
+import { validateScheduledOrderDelivery, isAdvanceHalfDeliveryEligible } from '@/lib/delivery-timing';
+import { buildGoogleMapsUrl, getDistanceKm, getDeliveryChargeByDistance, KITCHEN_ORIGIN, MAX_DELIVERY_RADIUS_KM, SECTOR_CHARGES } from '@/lib/delivery-locations';
 import { sendOwnerWhatsAppOrderNotification } from '@/lib/whatsapp';
-import type { OrderItem } from '@/lib/types';
+import type { OrderItem, SavedAddress } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { items, subtotal, deliveryCharge, discount, couponCode, totalAmount,
       customerName, customerPhone, sector, address, landmark, deliveryType, deliveryTime,
-      paymentMethod, notes, customFields, utr, idempotencyKey, location } = body;
+      scheduledDate, scheduledSlot, paymentMethod, notes, customFields, utr, idempotencyKey, location } = body;
 
     // Mandatory live GPS location verification
     const lat = Number(location?.lat);
@@ -75,11 +76,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Minimum order value is ₹${getMinOrderValue()}.` }, { status: 400 });
     }
 
-    // Delivery timing enforcement in IST
-    const timingValidation = validateOrderDeliveryTime(deliveryTime);
+    // Delivery timing & advance schedule enforcement in IST
+    const timingValidation = validateScheduledOrderDelivery(deliveryTime, scheduledDate, scheduledSlot);
     if (!timingValidation.valid) {
       return NextResponse.json({ error: timingValidation.reason || 'Ordering is closed for the selected delivery time.' }, { status: 400 });
     }
+    const advanceCheck = isAdvanceHalfDeliveryEligible(
+      timingValidation.resolvedDate,
+      timingValidation.resolvedSlot
+    );
 
     const user = await getUserById(session.userId);
     
@@ -90,13 +95,30 @@ export async function POST(req: NextRequest) {
        subscriptionDiscount = Math.floor(subtotal * (activeSub.discountPercentage / 100 || 0.10));
     }
 
+    // Authoritative server delivery fee calculation (distance tier + doorstep + cart tier + 12h advance half-off)
+    const totalItemQty = items.reduce((sum: number, it: any) => sum + Math.max(1, Number(it?.quantity) || 1), 0);
+    const baseZoneCharge = distanceKm >= 0
+      ? Math.max(0, getDeliveryChargeByDistance(distanceKm))
+      : (SECTOR_CHARGES[String(sector || '106')] ?? 20);
+    const doorstepPerItem = String(deliveryType || '').toLowerCase().includes('doorstep') ? 10 : 0;
+    const rawDelivery = (baseZoneCharge + doorstepPerItem) * Math.max(1, totalItemQty);
+    const tierDiscountRatio = subtotal >= 400 ? 1 : subtotal >= 200 ? 0.5 : 0;
+    let computedDelivery = Math.floor(rawDelivery * (1 - tierDiscountRatio));
+    let advanceHalfApplied = false;
+    if (advanceCheck.eligible && computedDelivery > 0) {
+      computedDelivery = Math.round(computedDelivery / 2);
+      advanceHalfApplied = true;
+    }
+
     // Loyalty Reward Integration
     const { useLoyaltyReward } = body;
     let loyaltyDiscount = 0;
-    let finalDeliveryCharge = Number(deliveryCharge ?? 0);
+    let finalDeliveryCharge = deliveryCharge !== undefined && !advanceCheck.eligible && totalItemQty > 0
+      ? computedDelivery
+      : computedDelivery;
 
     if (useLoyaltyReward) {
-      const { validateAndApplyLoyaltyReward, redeemLoyaltyReward } = await import('@/lib/loyalty');
+      const { validateAndApplyLoyaltyReward } = await import('@/lib/loyalty');
       const loyaltyResult = await validateAndApplyLoyaltyReward({
         email: session.email,
         subtotal: Number(subtotal),
@@ -106,17 +128,25 @@ export async function POST(req: NextRequest) {
       if (loyaltyResult.applicable) {
         loyaltyDiscount = loyaltyResult.discount;
         finalDeliveryCharge = loyaltyResult.deliveryCharge; // ₹0
+        advanceHalfApplied = false;
       }
     }
 
     const serverDiscount = (Number(discount) || 0) + loyaltyDiscount; 
     const finalTotal = subtotal + finalDeliveryCharge - subscriptionDiscount - serverDiscount;
 
+    const cleanCustomerName = String(customerName || user?.name || '').trim();
+    const cleanCustomerPhone = String(customerPhone || user?.phone || '').trim();
+    const cleanAddress = String(address || '').trim();
+    const cleanSector = String(sector || '').trim();
+    const cleanLandmark = String(landmark || '').trim();
+    const cleanDeliveryType = String(deliveryType || '').trim();
+
     const order = await createOrder({
       userId: session.userId,
-      customerName: String(customerName || user?.name || '').trim(),
+      customerName: cleanCustomerName,
       customerEmail: session.email,
-      customerPhone: String(customerPhone || user?.phone || '').trim(),
+      customerPhone: cleanCustomerPhone,
       items: items as OrderItem[],
       subtotal: Number(subtotal),
       deliveryCharge: finalDeliveryCharge,
@@ -125,11 +155,15 @@ export async function POST(req: NextRequest) {
       couponCode: couponCode ?? (loyaltyDiscount > 0 ? 'LOYALTY_STREAK_4D' : undefined),
       totalAmount: Math.max(0, finalTotal),
       status: 'pending',
-      sector: String(sector || ''),
-      address: String(address || ''),
-      landmark: String(landmark || ''),
-      deliveryType: String(deliveryType || ''),
+      sector: cleanSector,
+      address: cleanAddress,
+      landmark: cleanLandmark,
+      deliveryType: cleanDeliveryType,
       deliveryTime: String(deliveryTime || ''),
+      scheduledDate: timingValidation.resolvedDate,
+      scheduledSlot: timingValidation.resolvedSlot,
+      isAdvanceOrder: advanceCheck.eligible,
+      advanceHalfDeliveryApplied: advanceHalfApplied,
       paymentMethod: String(paymentMethod || ''),
       notes: String(notes || ''),
       customFields: customFields || undefined,
@@ -138,6 +172,48 @@ export async function POST(req: NextRequest) {
       location: verifiedLocation,
     });
 
+    // Save customer's address & GPS details onto User profile automatically (Swiggy/Zomato style)
+    if (user && cleanAddress) {
+      const existingSaved: SavedAddress[] = Array.isArray(user.savedAddresses) ? [...user.savedAddresses] : [];
+      const matchIdx = existingSaved.findIndex(
+        (a) => a.address.toLowerCase() === cleanAddress.toLowerCase() && a.sector === cleanSector
+      );
+      const addrId = matchIdx >= 0 ? existingSaved[matchIdx].id : randomUUID();
+      const addrEntry: SavedAddress = {
+        id: addrId,
+        label: matchIdx >= 0 ? existingSaved[matchIdx].label : 'Home',
+        name: cleanCustomerName || user.name,
+        phone: cleanCustomerPhone || user.phone,
+        address: cleanAddress,
+        sector: cleanSector,
+        landmark: cleanLandmark,
+        deliveryType: cleanDeliveryType || 'Office Gate',
+        lat: verifiedLocation.lat,
+        lng: verifiedLocation.lng,
+        isDefault: true,
+        updatedAt: new Date().toISOString(),
+      };
+      const updatedList = [
+        addrEntry,
+        ...existingSaved.filter((a) => a.id !== addrId).map((a) => ({ ...a, isDefault: false })),
+      ].slice(0, 6);
+
+      await updateUser(session.userId, {
+        hasPlacedOrder: true,
+        ...(cleanCustomerName ? { name: cleanCustomerName } : {}),
+        ...(cleanCustomerPhone ? { phone: cleanCustomerPhone } : {}),
+        address: cleanAddress,
+        sector: cleanSector,
+        landmark: cleanLandmark,
+        deliveryType: cleanDeliveryType,
+        location: verifiedLocation,
+        savedAddresses: updatedList,
+        defaultAddressId: addrId,
+      });
+    } else if (!user?.hasPlacedOrder) {
+      await updateUser(session.userId, { hasPlacedOrder: true });
+    }
+
     // Handle Loyalty Reward Redemption or Qualifying Order Recording
     if (useLoyaltyReward && loyaltyDiscount > 0) {
       const { redeemLoyaltyReward } = await import('@/lib/loyalty');
@@ -145,11 +221,6 @@ export async function POST(req: NextRequest) {
     } else {
       const { recordQualifyingOrder } = await import('@/lib/loyalty');
       await recordQualifyingOrder(session.email, order.id, session.userId);
-    }
-
-    // Mark user as having placed an order (for first-order tracking)
-    if (!user?.hasPlacedOrder) {
-      await updateUser(session.userId, { hasPlacedOrder: true });
     }
 
     if (idempotencyKey) {

@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import toast from "react-hot-toast";
 
+import type { SavedAddress } from "@/lib/types";
+
 type User = {
   id: string;
   name: string;
@@ -10,6 +12,15 @@ type User = {
   phone?: string;
   role: 'customer' | 'admin';
   hasPlacedOrder?: boolean;
+  address?: string;
+  sector?: string;
+  landmark?: string;
+  deliveryType?: string;
+  deliveryPreference?: 'doorstep' | 'gate';
+  deliveryInstructions?: string;
+  location?: { lat: number; lng: number; distanceKm?: number; mapsUrl?: string; label?: string };
+  savedAddresses?: SavedAddress[];
+  defaultAddressId?: string;
 };
 
 type AuthContextType = {

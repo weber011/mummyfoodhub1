@@ -1,4 +1,20 @@
 // Shared types across the app
+export type SavedAddress = {
+  id: string;
+  label: string; // e.g. 'Home' | 'Office' | 'Other'
+  name?: string;
+  phone?: string;
+  address: string;
+  floor?: string;
+  sector: string;
+  landmark?: string;
+  deliveryType?: string; // 'Office Gate' | 'Main Gate of House' | 'Doorstep (+₹10/item)'
+  lat?: number;
+  lng?: number;
+  isDefault?: boolean;
+  updatedAt?: string;
+};
+
 export type User = {
   id: string;
   email: string;
@@ -8,11 +24,24 @@ export type User = {
   role: 'customer' | 'admin';
   hasPlacedOrder?: boolean; // tracks first-order eligibility
   welcomeEmailSent?: boolean; // ensures welcome email sent only once
-  // Delivery profile
+  // Delivery profile & Swiggy/Zomato-style saved addresses
   houseNumber?: string;
   building?: string;
+  address?: string;
+  sector?: string;
+  landmark?: string;
+  deliveryType?: string;
   deliveryInstructions?: string;
   deliveryPreference?: 'doorstep' | 'gate';
+  location?: {
+    lat: number;
+    lng: number;
+    distanceKm?: number;
+    mapsUrl?: string;
+    label?: string;
+  };
+  savedAddresses?: SavedAddress[];
+  defaultAddressId?: string;
 };
 
 export type OrderItem = {
@@ -72,6 +101,10 @@ export type Order = {
   landmark?: string;
   deliveryType: string;
   deliveryTime: string;
+  scheduledDate?: string;          // YYYY-MM-DD (IST)
+  scheduledSlot?: 'lunch' | 'dinner';
+  isAdvanceOrder?: boolean;        // >= 12 hours before slot
+  advanceHalfDeliveryApplied?: boolean;
   paymentMethod: string;
   notes?: string;
   customFields?: Record<string, any>;
@@ -96,14 +129,44 @@ export type SubscriptionPlan = {
   id: string;
   name: string;
   price: number;
-  duration: string; // e.g. "Monthly", "6 Meals"
+  duration: string; // e.g. "20 Days (12 Meals)"
   features: string[];
   recommended?: boolean;
   savings?: string;
   totalMeals?: number;
+  lunchMeals?: number;
+  dinnerMeals?: number;
+  breakfastMeals?: number;
   isMealBased?: boolean;
   mealType?: 'lunch' | 'dinner' | 'both';
-  validityDays?: number; // e.g. 56
+  basePlan?: BasePlanType;
+  validityDays?: number; // e.g. 20, 56, 60
+  allowBreakfastAddon?: boolean;
+  isActive?: boolean;
+};
+
+export type EmailTemplateKey =
+  | 'order_confirmed'
+  | 'order_delivered'
+  | 'subscription_activated'
+  | 'daily_menu_broadcast'
+  | 'custom_notice';
+
+export type EmailTemplateOverride = {
+  subject: string;
+  heading: string;
+  intro: string;
+  pricingNote?: string;
+  footerNote?: string;
+};
+
+export type TermsContentConfig = {
+  subscriptionsTerms: string;
+  ordersDeliveryTerms: string;
+  skipAndShiftTerms: string;
+  refundAndCancellationTerms: string;
+  generalTerms: string;
+  updatedAt?: string;
 };
 
 
@@ -141,6 +204,10 @@ export type SubscriptionRequest = {
   dinnerDelivery?: MealDeliveryAddress;
   // Per-date meal delivery counts (YYYY-MM-DD -> { breakfast, lunch, dinner })
   dailyDeliveryMap?: Record<string, { breakfast?: number; lunch?: number; dinner?: number }>;
+  // Timestamps (ISO) when each slot was first/last marked delivered (for 2-hour edit lock)
+  dailyDeliveryTimestamps?: Record<string, { breakfast?: string; lunch?: string; dinner?: string }>;
+  // Count of monthly special edits (shifted meal or extra meal >1/day) capped at 4/month (YYYY-MM -> count)
+  monthlySpecialEdits?: Record<string, number>;
 };
 
 export type DeliveryStatus = 'delivered' | 'skipped' | 'issue' | 'pending';
@@ -194,7 +261,7 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   reminderEmailHour: 8,
 };
 
-export type BasePlanType = 'lunch' | 'dinner' | 'lunch_and_dinner' | 'complete' | 'full';
+export type BasePlanType = 'basic' | 'lunch' | 'dinner' | 'lunch_and_dinner' | 'complete' | 'full' | 'custom';
 export type MealType = 'breakfast' | 'lunch' | 'dinner';
 
 export type MealDeliveryAddress = {
@@ -270,6 +337,10 @@ export type UserSubscription = {
   dinnerDelivery?: MealDeliveryAddress;
   // Per-date meal delivery counts (YYYY-MM-DD -> { breakfast, lunch, dinner })
   dailyDeliveryMap?: Record<string, { breakfast?: number; lunch?: number; dinner?: number }>;
+  // Timestamps (ISO) when each slot was first/last marked delivered (for 2-hour edit lock)
+  dailyDeliveryTimestamps?: Record<string, { breakfast?: string; lunch?: string; dinner?: string }>;
+  // Count of monthly special edits (shifted meal or extra meal >1/day) capped at 4/month (YYYY-MM -> count)
+  monthlySpecialEdits?: Record<string, number>;
 };
 
 // ── Meal Schedule & Shifting ───────────────────────────────────────

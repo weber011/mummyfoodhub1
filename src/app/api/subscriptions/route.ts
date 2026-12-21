@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/session';
-import { getUserById } from '@/lib/auth';
+import { getUserById, updateUser } from '@/lib/auth';
 import { redisSet, redisGet, redisLPush } from '@/lib/redis';
 import { sendSubscriptionRequestEmail } from '@/lib/email';
 import { getActiveSubscription, getUserSubscriptions, getSubscriptionBalance } from '@/lib/subscriptions';
+import { getCanonicalPlans, resolvePlanEntitlements } from '@/lib/plans';
 import type { BasePlanType } from '@/lib/types';
 import { randomUUID } from 'crypto';
 
@@ -42,10 +43,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'You already have a pending subscription request. Please wait for admin approval.' }, { status: 409 });
     }
 
-    const isFullPlan = planId === 'plan-complete' || planName.toLowerCase().includes('complete') || planPrice === 5999;
-    const bPlan: BasePlanType = isFullPlan ? 'full' : basePlan || (planName.toLowerCase().includes('dinner') ? 'dinner' : planName.toLowerCase().includes('lunch and dinner') ? 'lunch_and_dinner' : 'lunch');
-    const mType = mealType || (isFullPlan || bPlan === 'lunch_and_dinner' ? 'both' : bPlan === 'dinner' ? 'dinner' : 'lunch');
+    const siteData = await redisGet<any>('siteData');
+    const availablePlans = getCanonicalPlans(siteData?.subscriptionPlans);
+    const matchedPlan = availablePlans.find((p) => p.id === planId);
+    const ent = resolvePlanEntitlements({
+      ...(matchedPlan || {}),
+      id: planId,
+      name: planName,
+      price: planPrice,
+      basePlan,
+      mealType,
+      totalMeals,
+      validityDays,
+    });
+
+    const isFullPlan = ent.basePlan === 'full';
+    const bPlan: BasePlanType = ent.basePlan;
+    const mType = mealType || ent.mealType;
     const pref = deliveryPreference || (deliveryType && deliveryType.toLowerCase().includes('door') ? 'doorstep' : 'gate');
+
+    const finalTotalMeals = Number(totalMeals || ent.totalMeals) + (hasBreakfastAddon && !isFullPlan ? 26 : 0);
+    const finalValidityDays = Number(validityDays || ent.validityDays);
 
     const requestId = randomUUID();
     const subRequest = {
@@ -69,8 +87,8 @@ export async function POST(req: NextRequest) {
       houseNumber: houseNumber || '',
       building: building || '',
       mealType: mType,
-      totalMeals: totalMeals || (isFullPlan ? 82 : bPlan === 'dinner' ? 30 : bPlan === 'lunch_and_dinner' ? 56 : 26) + (hasBreakfastAddon ? 26 : 0),
-      validityDays: validityDays || (isFullPlan || bPlan === 'dinner' || bPlan === 'lunch_and_dinner' ? 60 : 56),
+      totalMeals: finalTotalMeals,
+      validityDays: finalValidityDays,
       separateAddresses: Boolean(separateAddresses),
       breakfastDelivery: breakfastDelivery || undefined,
       lunchDelivery: lunchDelivery || undefined,
@@ -80,6 +98,32 @@ export async function POST(req: NextRequest) {
       notes: notes || '',
       utr: utr || '',
     };
+
+    // Persist customer's delivery address & phone onto profile like Swiggy/Zomato
+    const existingSaved = Array.isArray(user.savedAddresses) ? [...user.savedAddresses] : [];
+    if (address && !existingSaved.some((a) => a.address.toLowerCase() === address.toLowerCase() && a.sector === sector)) {
+      const addrId = randomUUID();
+      existingSaved.unshift({
+        id: addrId,
+        label: 'Home',
+        name: user.name,
+        phone: subRequest.phone,
+        address,
+        sector,
+        landmark: subRequest.landmark,
+        deliveryType: subRequest.deliveryType,
+        isDefault: existingSaved.length === 0,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    await updateUser(session.userId, {
+      phone: subRequest.phone || user.phone,
+      address: user.address || address,
+      sector: user.sector || sector,
+      landmark: user.landmark || subRequest.landmark,
+      savedAddresses: existingSaved.slice(0, 6),
+      defaultAddressId: user.defaultAddressId || existingSaved[0]?.id,
+    });
 
     await redisSet(`sub_request:${requestId}`, subRequest);
     await redisSet(`sub_request:${session.userId}`, subRequest); // user lookup key

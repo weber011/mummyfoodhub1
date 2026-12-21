@@ -12,75 +12,15 @@ import Link from "next/link";
 import { useSiteData } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 import { SECTOR_OPTIONS } from "@/lib/delivery-locations";
-
-const DEFAULT_PLANS = [
-  {
-    id: "plan-lunch",
-    name: "Lunch Plan",
-    price: 2099,
-    duration: "56 Days (26 Meals)",
-    features: [
-      "26 Fresh Homemade Lunches",
-      "56 Days Extended Validity",
-      "Skip before 4:00 AM IST",
-      "Shift skipped lunch to dinner anytime",
-      "Free Delivery within 4 KM",
-    ],
-    recommended: false,
-    savings: "₹400",
-  },
-  {
-    id: "plan-dinner",
-    name: "Dinner Plan",
-    price: 2500,
-    duration: "60 Days (30 Meals)",
-    features: [
-      "30 Hot Homemade Dinners",
-      "60 Days Extended Validity",
-      "Skip before 3:00 PM IST",
-      "Shift skipped dinner to lunch anytime",
-      "Free Delivery within 4 KM",
-    ],
-    recommended: false,
-    savings: "₹500",
-  },
-  {
-    id: "plan-lunch-dinner",
-    name: "Lunch and Dinner Plan",
-    price: 4399,
-    duration: "60 Days (56 Meals)",
-    features: [
-      "26 Lunches + 30 Dinners (56 Meals)",
-      "60 Days Extended Validity",
-      "Skip & shift lunch & dinner independently",
-      "Priority On-Time Delivery",
-      "Save over 20% on daily meal orders",
-    ],
-    recommended: false,
-    savings: "₹1,000",
-  },
-  {
-    id: "plan-complete",
-    name: "Complete Plan",
-    price: 5999,
-    duration: "60 Days (82 Meals)",
-    features: [
-      "All 3 Meals Included (Breakfast + Lunch + Dinner)",
-      "26 Breakfasts + 26 Lunches + 30 Dinners (82 Meals)",
-      "Breakfast Automatically Included",
-      "60 Days Extended Validity",
-      "Skip & shift individual meals independently",
-      "VIP Priority Support & Delivery",
-    ],
-    recommended: true,
-    savings: "₹1,800",
-  },
-];
+import { getCanonicalPlans, DEFAULT_TERMS_CONTENT, resolvePlanEntitlements } from "@/lib/plans";
 
 export default function SubscriptionPage() {
   const { siteData } = useSiteData();
   const { user } = useAuth();
-  const plans = DEFAULT_PLANS;
+  const plans = getCanonicalPlans((siteData as any)?.subscriptionPlans);
+  const dynamicSubTerms = ((siteData as any)?.termsContent?.subscriptionsTerms || DEFAULT_TERMS_CONTENT.subscriptionsTerms)
+    .split("\n")
+    .filter(Boolean);
 
   const [selectedPlan, setSelectedPlan] = useState<any>(null);
   const [addBreakfast, setAddBreakfast] = useState(false);
@@ -126,10 +66,19 @@ export default function SubscriptionPage() {
     notes: "",
   });
 
-  // Pre-fill from user when modal opens
+  // Pre-fill saved details from user (like Swiggy/Zomato)
   useEffect(() => {
     if (user) {
-      setForm(f => ({ ...f, name: user.name || f.name, phone: user.phone || f.phone }));
+      const defAddr = (user.savedAddresses || []).find((a: any) => a.id === user.defaultAddressId) || (user.savedAddresses || [])[0];
+      setForm(f => ({
+        ...f,
+        name: user.name || f.name,
+        phone: defAddr?.phone || user.phone || f.phone,
+        address: defAddr?.address || user.address || f.address,
+        sector: defAddr?.sector || user.sector || f.sector,
+        landmark: defAddr?.landmark || user.landmark || f.landmark,
+        deliveryType: defAddr?.deliveryType || user.deliveryType || f.deliveryType,
+      }));
     }
   }, [user]);
 
@@ -149,10 +98,12 @@ export default function SubscriptionPage() {
     setError("");
   };
 
-  const isCompletePlan = selectedPlan?.id === "plan-complete" || selectedPlan?.name?.toLowerCase().includes("complete") || selectedPlan?.price === 5999;
-  const isLunchAndDinnerPlan = selectedPlan?.id === "plan-lunch-dinner" || selectedPlan?.name?.toLowerCase().includes("lunch and dinner");
-  const isDinnerOnly = selectedPlan?.id === "plan-dinner" || (selectedPlan?.name?.toLowerCase().includes("dinner") && !isLunchAndDinnerPlan);
-  const isLunchOnly = selectedPlan?.id === "plan-lunch" || (selectedPlan?.name?.toLowerCase().includes("lunch") && !isLunchAndDinnerPlan);
+  const planEnt = selectedPlan ? resolvePlanEntitlements(selectedPlan) : null;
+  const isCompletePlan = planEnt?.basePlan === "full";
+  const isBasicPlan = planEnt?.basePlan === "basic";
+  const isLunchAndDinnerPlan = planEnt?.basePlan === "lunch_and_dinner" || planEnt?.basePlan === "complete";
+  const isDinnerOnly = planEnt?.mealType === "dinner";
+  const isLunchOnly = planEnt?.mealType === "lunch";
 
   const hasBreakfast = isCompletePlan || addBreakfast;
   const hasLunch = isCompletePlan || isLunchAndDinnerPlan || isLunchOnly;
@@ -195,13 +146,16 @@ export default function SubscriptionPage() {
           planId: selectedPlan.id,
           planName: currentPlanName,
           planPrice: currentPrice,
+          totalMeals: planEnt?.totalMeals,
+          validityDays: planEnt?.validityDays,
+          basePlan: planEnt?.basePlan,
+          mealType: isBasicPlan ? (form.deliveryTime?.toLowerCase().includes("dinner") ? "dinner" : "lunch") : planEnt?.mealType,
           hasBreakfastAddon: addBreakfast,
           separateAddresses,
           breakfastDelivery: hasBreakfast && separateAddresses ? breakfastForm : undefined,
           lunchDelivery: hasLunch && separateAddresses ? lunchForm : undefined,
           dinnerDelivery: hasDinner && separateAddresses ? dinnerForm : undefined,
           ...form,
-          // If separate addresses, primary address defaults to lunch or dinner address
           address: separateAddresses
             ? (hasLunch ? lunchForm.address : hasDinner ? dinnerForm.address : breakfastForm.address)
             : form.address,
@@ -236,30 +190,31 @@ export default function SubscriptionPage() {
 
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-16">
         {/* Pricing Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 max-w-7xl mx-auto mb-20 items-center">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-7xl mx-auto mb-20 items-stretch">
           {plans.map((plan: any, idx: number) => (
             <motion.div
               key={plan.id}
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: idx * 0.1 }}
-              className={`relative bg-white rounded-2xl p-8 border ${
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: Math.min(idx, 4) * 0.06 }}
+              className={`relative bg-white rounded-2xl p-6 sm:p-8 border flex flex-col ${
                 plan.recommended
-                  ? "border-primary shadow-2xl scale-100 md:scale-105 z-10"
+                  ? "border-primary shadow-2xl z-10 ring-2 ring-primary/20"
                   : "border-border shadow-lg"
               }`}
             >
               {plan.recommended && (
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-primary text-white px-4 py-1 rounded-full text-xs font-bold uppercase tracking-wide">
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-primary text-white px-4 py-1 rounded-full text-xs font-bold uppercase tracking-wide whitespace-nowrap">
                   Best Value
                 </div>
               )}
-              {plan.savings && (
-                <div className="absolute top-4 right-4 bg-secondary text-white px-3 py-1 rounded-full text-xs font-bold">
-                  Save {plan.savings}
-                </div>
-              )}
+              <div className="min-h-[26px] flex justify-end mb-2">
+                {plan.savings ? (
+                  <span className="bg-secondary text-white px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap">
+                    Save {plan.savings}
+                  </span>
+                ) : null}
+              </div>
               <h3 className="text-xl font-heading font-bold text-foreground mb-2 text-center">{plan.name}</h3>
               <div className="text-center mb-6">
                 <span className="text-4xl font-heading font-black text-primary">₹{plan.price}</span>
@@ -276,7 +231,7 @@ export default function SubscriptionPage() {
               </ul>
               <button
                 onClick={() => openPlan(plan)}
-                className={`w-full block text-center font-bold py-3 rounded-lg transition-colors ${
+                className={`w-full block text-center font-bold py-3 rounded-lg transition-colors mt-auto ${
                   plan.recommended
                     ? "bg-primary text-white hover:bg-primary/90"
                     : "bg-primary/10 text-primary hover:bg-primary hover:text-white"
@@ -321,19 +276,16 @@ export default function SubscriptionPage() {
           </div>
         </div>
 
-        {/* T&C */}
-        <div className="max-w-4xl mx-auto bg-muted p-8 rounded-2xl border border-border mb-16">
+        {/* Dynamic T&C (Editable in Admin Panel) */}
+        <div className="max-w-4xl mx-auto bg-muted p-6 sm:p-8 rounded-2xl border border-border mb-16">
           <div className="flex items-start gap-4">
             <Info className="w-6 h-6 text-primary shrink-0 mt-1" />
             <div>
-              <h4 className="text-xl font-heading font-bold text-foreground mb-2">Delivery Policy & Terms (T&C)</h4>
+              <h4 className="text-xl font-heading font-bold text-foreground mb-2">Delivery Policy &amp; Terms (T&amp;C)</h4>
               <ul className="list-disc pl-5 space-y-2 text-muted-foreground text-sm font-subheading">
-                <li><strong className="text-foreground">Meal Skip Cutoffs:</strong> Lunch skip requests must be placed before <strong className="text-primary">4:00 AM IST</strong>. Dinner skip requests must be placed before <strong className="text-primary">3:00 PM IST</strong>.</li>
-                <li><strong className="text-foreground">Unused Meals Carry Forward:</strong> Skipped meals are NEVER deducted from your total balance. You can consume your meals anytime within your subscription validity (56–60 days).</li>
-                <li><strong className="text-foreground">Meal Shifting:</strong> You can transfer a skipped Lunch meal to Dinner, or a skipped Dinner meal to Lunch right from your dashboard.</li>
-                <li><strong className="text-foreground">Breakfast:</strong> Available as an exclusive add-on with 26 meals (56 days validity) attached to your Lunch, Dinner, or Complete plan.</li>
-                <li>Delivery is free within 4 KM radius of Sector 110, Noida. Nominal charges apply up to 10 KM.</li>
-                <li>Subscription amount is payable in advance via UPI / Bank Transfer / Cash.</li>
+                {dynamicSubTerms.map((line: string, i: number) => (
+                  <li key={i}>{line.replace(/^•\s*/, "")}</li>
+                ))}
               </ul>
             </div>
           </div>
@@ -449,7 +401,7 @@ export default function SubscriptionPage() {
                         Breakfast (26 meals), Lunch (26 meals), and Dinner (30 meals) are automatically included.
                       </p>
                     </div>
-                  ) : (
+                  ) : selectedPlan?.allowBreakfastAddon !== false ? (
                     <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-primary/20 cursor-pointer hover:bg-amber-50/50 transition-colors">
                       <input
                         type="checkbox"
@@ -466,7 +418,7 @@ export default function SubscriptionPage() {
                         </p>
                       </div>
                     </label>
-                  )}
+                  ) : null}
                 </div>
 
                 {!user ? (

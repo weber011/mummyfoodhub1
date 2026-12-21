@@ -1,5 +1,7 @@
 import { Resend } from 'resend';
-import type { Order, ThaliSelection, UserSubscription } from './types';
+import { redisGet } from './redis';
+import { DEFAULT_EMAIL_TEMPLATES, renderTemplateVariables } from './plans';
+import type { EmailTemplateKey, EmailTemplateOverride, Order, ThaliSelection, UserSubscription } from './types';
 
 function getResendClient() {
   const key = process.env.RESEND_API_KEY;
@@ -57,6 +59,53 @@ async function sendEmail(to: string, subject: string, html: string) {
   }
   const { error } = await client.emails.send({ from: FROM, to, subject, html });
   if (error) console.error('[email] send failed:', error);
+}
+
+async function getEmailTemplate(key: EmailTemplateKey): Promise<EmailTemplateOverride> {
+  try {
+    const siteData = await redisGet<any>('siteData');
+    const custom = siteData?.emailTemplates?.[key];
+    if (custom) {
+      return { ...DEFAULT_EMAIL_TEMPLATES[key], ...custom };
+    }
+  } catch {
+    // Fallback to defaults if Redis unavailable
+  }
+  return DEFAULT_EMAIL_TEMPLATES[key];
+}
+
+export async function sendCustomAdminEmail(params: {
+  recipients: string[];
+  subject: string;
+  heading: string;
+  bodyText: string;
+  pricingNote?: string;
+  footerNote?: string;
+}): Promise<{ sent: number; failed: number }> {
+  let sent = 0;
+  let failed = 0;
+  const escapedBody = params.bodyText
+    .split('\n')
+    .map((line) => `<p style="color:#5a534d;font-size:14px;line-height:1.6;margin:0 0 10px;">${line || '&nbsp;'}</p>`)
+    .join('');
+
+  const html = emailBase(`
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 14px;">${params.heading}</p>
+    ${escapedBody}
+    ${params.pricingNote ? `<div style="background:#fff8f0;border:1px solid #fed7aa;padding:14px;border-radius:10px;margin:16px 0;"><p style="margin:0;font-size:14px;font-weight:700;color:#B23A3A;">${params.pricingNote}</p></div>` : ''}
+    ${params.footerNote ? `<p style="color:#7a6e65;font-size:12px;margin:16px 0 0;">${params.footerNote}</p>` : ''}
+    <a href="${APP_URL}/subscription" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;margin-top:20px;">Visit Mummy Food Hub</a>
+  `);
+
+  for (const recipient of params.recipients) {
+    try {
+      await sendEmail(recipient, params.subject, html);
+      sent++;
+    } catch {
+      failed++;
+    }
+  }
+  return { sent, failed };
 }
 
 // ── Welcome Email ───────────────────────────────────────────────
@@ -158,32 +207,61 @@ export async function sendNewOrderNotificationEmail(order: Order) {
 
 // ── Order Confirmed: Customer Notification ─────────────────────
 export async function sendOrderConfirmedEmail(order: Order) {
+  const tpl = await getEmailTemplate('order_confirmed');
+  const vars = {
+    customerName: order.customerName,
+    orderNumber: order.orderNumber,
+    totalAmount: order.totalAmount,
+    deliveryCharge: order.deliveryCharge,
+    deliveryTime: order.deliveryTime,
+    paymentMethod: order.paymentMethod,
+  };
+  const subject = renderTemplateVariables(tpl.subject, vars);
+  const heading = renderTemplateVariables(tpl.heading, vars);
+  const intro = renderTemplateVariables(tpl.intro, vars);
+  const pricingNote = tpl.pricingNote ? renderTemplateVariables(tpl.pricingNote, vars) : '';
+  const footerNote = tpl.footerNote ? renderTemplateVariables(tpl.footerNote, vars) : '';
+
   const html = emailBase(`
-    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">✅ Order Confirmed!</p>
-    <p style="color:#5a534d;font-size:14px;margin:0 0 20px;">Hi ${order.customerName}, your order has been confirmed by the kitchen!</p>
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${heading}</p>
+    <p style="color:#5a534d;font-size:14px;margin:0 0 20px;">${intro}</p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:16px;border-radius:10px;margin:0 0 20px;">
       <p style="margin:0;font-size:16px;font-weight:700;color:#15803d;">${order.orderNumber}</p>
-      <p style="margin:4px 0 0;font-size:13px;color:#166534;">Total: ₹${order.totalAmount} • ${order.paymentMethod}</p>
+      <p style="margin:4px 0 0;font-size:13px;color:#166534;">${pricingNote || `Total: ₹${order.totalAmount} • ${order.paymentMethod}`}</p>
     </div>
-    <p style="font-size:14px;color:#5a534d;">We'll notify you when your food is out for delivery. Estimated time: <strong>${order.deliveryTime}</strong>.</p>
+    <p style="font-size:14px;color:#5a534d;">Estimated delivery: <strong>${order.deliveryTime}</strong>. ${footerNote}</p>
     <a href="${APP_URL}/account/orders/${order.id}" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;margin-top:20px;">Track My Order</a>
   `);
-  await sendEmail(order.customerEmail, `Order Confirmed — ${order.orderNumber}`, html);
+  await sendEmail(order.customerEmail, subject, html);
 }
 
 // ── Order Delivered: Customer Notification ─────────────────────
 export async function sendOrderDeliveredEmail(order: Order) {
+  const tpl = await getEmailTemplate('order_delivered');
+  const vars = {
+    customerName: order.customerName,
+    orderNumber: order.orderNumber,
+    totalAmount: order.totalAmount,
+    deliveryCharge: order.deliveryCharge,
+    paymentMethod: order.paymentMethod,
+  };
+  const subject = renderTemplateVariables(tpl.subject, vars);
+  const heading = renderTemplateVariables(tpl.heading, vars);
+  const intro = renderTemplateVariables(tpl.intro, vars);
+  const pricingNote = tpl.pricingNote ? renderTemplateVariables(tpl.pricingNote, vars) : '';
+  const footerNote = tpl.footerNote ? renderTemplateVariables(tpl.footerNote, vars) : '';
+
   const html = emailBase(`
-    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">🎉 Order Delivered!</p>
-    <p style="color:#5a534d;font-size:14px;margin:0 0 20px;">Hi ${order.customerName}, your order <strong>${order.orderNumber}</strong> has been delivered. Enjoy your fresh homemade meal!</p>
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${heading}</p>
+    <p style="color:#5a534d;font-size:14px;margin:0 0 20px;">${intro}</p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:16px;border-radius:10px;margin:0 0 20px;">
       <p style="margin:0;font-size:15px;font-weight:700;color:#15803d;">Order ${order.orderNumber} — Delivered</p>
-      <p style="margin:4px 0 0;font-size:13px;color:#166534;">Total Paid: ₹${order.totalAmount} • ${order.paymentMethod}</p>
+      <p style="margin:4px 0 0;font-size:13px;color:#166534;">${pricingNote || `Total Paid: ₹${order.totalAmount} • ${order.paymentMethod}`}</p>
     </div>
-    <p style="font-size:13px;color:#5a534d;margin:0 0 20px;">Thank you for ordering from Mummy Food Hub. Har Bite Mein Maa Ka Pyaar ❤️</p>
+    <p style="font-size:13px;color:#5a534d;margin:0 0 20px;">${footerNote || 'Thank you for ordering from Mummy Food Hub. Har Bite Mein Maa Ka Pyaar ❤️'}</p>
     <a href="${APP_URL}/account/orders/${order.id}" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;">View Order Details</a>
   `);
-  await sendEmail(order.customerEmail, `Delivered! Order ${order.orderNumber} — Mummy Food Hub`, html);
+  await sendEmail(order.customerEmail, subject, html);
 }
 
 // ── Order Status Update ────────────────────────────────────────
@@ -330,13 +408,29 @@ export async function sendSubscriptionActivatedFullEmail(
   const mealLabel = sub.mealType === 'dinner' ? 'Dinner' : 'Lunch';
   const mealsLabel = sub.mealType === 'dinner' ? 'Dinners' : 'Lunches';
   const validityDays = sub.validityDays ?? 56;
+  const tpl = await getEmailTemplate('subscription_activated');
+  const vars = {
+    customerName: name,
+    planName: sub.planName,
+    planPrice: sub.planPrice,
+    totalMeals: sub.totalMeals,
+    validityDays,
+    startDate: sub.startDate,
+    endDate: sub.endDate,
+  };
+  const customSubject = renderTemplateVariables(tpl.subject, vars);
+  const customHeading = renderTemplateVariables(tpl.heading, vars);
+  const customIntro = renderTemplateVariables(tpl.intro, vars);
+  const customPricing = tpl.pricingNote ? renderTemplateVariables(tpl.pricingNote, vars) : '';
+  const customFooter = tpl.footerNote ? renderTemplateVariables(tpl.footerNote, vars) : '';
+
   const cutoffNote = sub.mealType === 'dinner'
-    ? `Dinner time: 8:00 PM | Skip cutoff: ${sub.dinnerSkipCutoff ?? '4:00 PM'}`
-    : `Lunch time: 1:00 PM | Skip cutoff: ${sub.lunchSkipCutoff ?? '9:00 AM'}`;
+    ? `Dinner time: 8:00 PM | Skip cutoff: ${sub.dinnerSkipCutoff ?? '3:00 PM'}`
+    : `Lunch time: 1:00 PM | Skip cutoff: ${sub.lunchSkipCutoff ?? '4:00 AM'}`;
 
   const html = emailBase(`
-    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">Your ${mealLabel} Subscription is Active ❤️</p>
-    <p style="color:#5a534d;font-size:14px;margin:0 0 24px;">Dear ${name}, thank you for choosing Mummy Food Hub! We're happy to confirm that your ${mealLabel} Subscription has been successfully activated.</p>
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${customHeading || `Your ${mealLabel} Subscription is Active ❤️`}</p>
+    <p style="color:#5a534d;font-size:14px;margin:0 0 24px;">${customIntro}</p>
     
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;padding:20px;border-radius:12px;margin:0 0 20px;">
       <p style="margin:0 0 4px;font-size:13px;color:#166534;font-weight:700;">🍱 SUBSCRIPTION DETAILS</p>
@@ -346,11 +440,12 @@ export async function sendSubscriptionActivatedFullEmail(
       <p style="margin:4px 0;font-size:14px;"><strong>Subscription Validity:</strong> ${validityDays} Days from purchase date</p>
       <p style="margin:4px 0;font-size:14px;"><strong>Valid From:</strong> ${new Date(sub.startDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
       <p style="margin:4px 0;font-size:14px;"><strong>Valid Until:</strong> ${new Date(sub.endDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
+      ${customPricing ? `<p style="margin:8px 0 0;font-size:12px;color:#15803d;font-weight:700;">${customPricing}</p>` : ''}
     </div>
 
     <div style="background:#fff8f0;border-left:4px solid #f97316;padding:16px;border-radius:0 8px 8px 0;margin:0 0 20px;">
       <p style="margin:0 0 4px;font-size:13px;color:#c2410c;font-weight:700;">🔄 UNUSED MEALS CARRY FORWARD</p>
-      <p style="margin:0;font-size:13px;color:#5a534d;">If you have unused meals at the end of a month, they carry forward within your ${validityDays}-day validity period. After the validity ends, unused meals expire.</p>
+      <p style="margin:0;font-size:13px;color:#5a534d;">Your unused meals carry forward throughout the full ${validityDays}-day validity period without any premature renewal. After validity ends, remaining meals expire.</p>
     </div>
 
     <div style="background:#f0f9ff;border-left:4px solid #0284c7;padding:16px;border-radius:0 8px 8px 0;margin:0 0 20px;">
@@ -364,14 +459,14 @@ export async function sendSubscriptionActivatedFullEmail(
     <div style="background:#fefce8;border-left:4px solid #eab308;padding:16px;border-radius:0 8px 8px 0;margin:0 0 24px;">
       <p style="margin:0 0 4px;font-size:13px;color:#854d0e;font-weight:700;">📌 IMPORTANT — SKIP POLICY</p>
       <p style="margin:0 0 4px;font-size:13px;color:#5a534d;">${cutoffNote}</p>
-      <p style="margin:4px 0 0;font-size:13px;color:#5a534d;">You must skip from your dashboard <strong>before the cutoff time</strong>. After the cutoff, the meal cannot be skipped for that day. Skipped meals are NOT deducted from your balance.</p>
+      <p style="margin:4px 0 0;font-size:13px;color:#5a534d;">You must skip from your dashboard <strong>before the cutoff time</strong>. You can also skip multiple upcoming days (leave) at once. Skipped meals are NOT deducted from your balance.</p>
     </div>
 
     <a href="${APP_URL}/dashboard" style="display:block;background:#B23A3A;color:#fff;font-weight:700;text-align:center;padding:14px;border-radius:10px;text-decoration:none;font-size:15px;">View My Dashboard 🍱</a>
     
-    <p style="margin:20px 0 0;font-size:13px;color:#7a6e65;text-align:center;">Har Bite Mein Maa Ka Pyaar ❤️</p>
+    <p style="margin:20px 0 0;font-size:13px;color:#7a6e65;text-align:center;">${customFooter || 'Har Bite Mein Maa Ka Pyaar ❤️'}</p>
   `);
-  await sendEmail(to, `Your Mummy Food Hub ${mealLabel} Subscription is Active ❤️`, html);
+  await sendEmail(to, customSubject || `Your Mummy Food Hub ${mealLabel} Subscription is Active ❤️`, html);
 }
 
 // ── Skip Confirmation Email ─────────────────────────────────────
@@ -628,11 +723,24 @@ export async function sendDailyMenuBroadcastEmail(
     })
     .join('');
 
+  const tpl = await getEmailTemplate('daily_menu_broadcast');
+  const vars = {
+    customerName: name || 'Foodie',
+    mealLabel,
+    date: dateFormatted,
+  };
+  const customSubject = renderTemplateVariables(tpl.subject, vars);
+  const customHeading = renderTemplateVariables(tpl.heading, vars);
+  const customIntro = renderTemplateVariables(tpl.intro, vars);
+  const customPricing = tpl.pricingNote ? renderTemplateVariables(tpl.pricingNote, vars) : '';
+  const customFooter = tpl.footerNote ? renderTemplateVariables(tpl.footerNote, vars) : '';
+
   const html = emailBase(`
-    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${emoji} Today's ${mealLabel} Menu</p>
-    <p style="color:#5a534d;font-size:13px;margin:0 0 18px;">Hi ${name || 'Foodie'}, here is our fresh homemade ${mealLabel} menu for <strong>${dateFormatted}</strong>!</p>
+    <p style="color:#2d2926;font-size:20px;font-weight:900;margin:0 0 4px;">${emoji} ${customHeading || `Today's ${mealLabel} Menu`}</p>
+    <p style="color:#5a534d;font-size:13px;margin:0 0 18px;">${customIntro}</p>
 
     ${menuBlocksHtml}
+    ${customPricing ? `<p style="background:#fff1f2;color:#9f1239;border:1px solid #fecdd3;padding:10px 12px;border-radius:10px;font-size:12px;font-weight:700;margin:0 0 14px;">${customPricing}</p>` : ''}
 
     <div style="background:#fefce8;border:1px solid #fde047;border-radius:12px;padding:14px;margin:16px 0 20px;">
       <p style="margin:0;font-size:13px;color:#854d0e;font-weight:700;">✨ Want to choose what goes in your Thali today?</p>
@@ -645,9 +753,10 @@ export async function sendDailyMenuBroadcastEmail(
     <a href="${APP_URL}/menu" style="display:block;background:#fff;color:#B23A3A;border:2px solid #B23A3A;font-weight:700;text-align:center;padding:12px;border-radius:10px;text-decoration:none;font-size:14px;">
       Order Online on Website
     </a>
+    ${customFooter ? `<p style="margin:14px 0 0;font-size:11px;color:#7a6e65;text-align:center;">${customFooter}</p>` : ''}
   `);
 
-  await sendEmail(to, `${emoji} Today's ${mealLabel} Menu (${dateFormatted}) — Mummy Food Hub`, html);
+  await sendEmail(to, customSubject || `${emoji} Today's ${mealLabel} Menu (${dateFormatted}) — Mummy Food Hub`, html);
 }
 
 // ── Thali Selection Push Email (to Owner + Customer) ─────────────

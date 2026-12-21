@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllOrders, updateOrderStatus, approveOrder } from '@/lib/orders';
+import { getAllOrders, updateOrderStatus, approveOrder, getOrderById } from '@/lib/orders';
 import { sendOrderConfirmedEmail } from '@/lib/email';
 import { createNotification } from '@/lib/notifications';
 import { isAuthorizedAdmin } from '@/lib/admin-auth';
+import { isWithinDeliveredEditWindow } from '@/lib/plans';
+import { redisSet } from '@/lib/redis';
 import { ORDER_STATUS_LABELS, type OrderStatus } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -39,10 +41,49 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { orderId, action, status } = body;
-    
+    const { orderId, action, status, customerDetails } = body;
+
     if (!orderId) {
       return NextResponse.json({ error: 'Missing orderId' }, { status: 400 });
+    }
+
+    const existingOrder = await getOrderById(orderId);
+    if (!existingOrder) {
+      return NextResponse.json({ error: 'Order not found' }, { status: 404 });
+    }
+
+    // Admin edits order customer/delivery details (wrong email, address, phone, etc.)
+    if (action === 'edit_details' && customerDetails) {
+      const updated = {
+        ...existingOrder,
+        ...(typeof customerDetails.customerName === 'string' && customerDetails.customerName.trim()
+          ? { customerName: customerDetails.customerName.trim() }
+          : {}),
+        ...(typeof customerDetails.customerEmail === 'string' && customerDetails.customerEmail.trim()
+          ? { customerEmail: customerDetails.customerEmail.trim().toLowerCase() }
+          : {}),
+        ...(typeof customerDetails.customerPhone === 'string' && customerDetails.customerPhone.trim()
+          ? { customerPhone: customerDetails.customerPhone.trim() }
+          : {}),
+        ...(typeof customerDetails.address === 'string' ? { address: customerDetails.address.trim() } : {}),
+        ...(typeof customerDetails.sector === 'string' ? { sector: customerDetails.sector.trim() } : {}),
+        ...(typeof customerDetails.landmark === 'string' ? { landmark: customerDetails.landmark.trim() } : {}),
+        ...(typeof customerDetails.notes === 'string' ? { notes: customerDetails.notes.trim() } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      await redisSet(`order:${orderId}`, updated);
+      return NextResponse.json({ success: true, order: updated }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    // 2-hour edit lock check once order was marked Delivered
+    if (existingOrder.status === 'delivered' && (action === 'approve' || (status && status !== 'delivered'))) {
+      const win = isWithinDeliveredEditWindow(existingOrder.deliveredAt || existingOrder.updatedAt);
+      if (!win.editable) {
+        return NextResponse.json(
+          { error: 'Locked: Order was marked Delivered over 2 hours ago and can no longer be modified.', locked: true },
+          { status: 403 }
+        );
+      }
     }
 
     let order;

@@ -117,9 +117,12 @@ export default function CustomerDashboardPage() {
   // Active meal tab if user has both Lunch & Dinner or Breakfast
   const [activeMealTab, setActiveMealTab] = useState<"lunch" | "dinner" | "breakfast">("lunch");
 
-  // Skip Modal state
+  // Skip Modal state (Single Today OR Multi-Day Leave)
   const [skipModalOpen, setSkipModalOpen] = useState(false);
-  const [skipTargetMealType, setSkipTargetMealType] = useState<"lunch" | "dinner">("lunch");
+  const [skipMode, setSkipMode] = useState<"today" | "multi">("today");
+  const [skipTargetMealType, setSkipTargetMealType] = useState<"lunch" | "dinner" | "all">("lunch");
+  const [skipStartDate, setSkipStartDate] = useState<string>(() => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }));
+  const [skipDaysCount, setSkipDaysCount] = useState<number>(5);
   const [skipReason, setSkipReason] = useState("");
   const [skippingLoading, setSkippingLoading] = useState(false);
 
@@ -222,25 +225,37 @@ export default function CustomerDashboardPage() {
     setSkippingLoading(true);
 
     try {
+      const payload =
+        skipMode === "multi"
+          ? {
+              subscriptionId: activeSub.id,
+              multiDay: true,
+              startDate: skipStartDate,
+              days: Math.max(1, Math.min(30, skipDaysCount || 1)),
+              mealType: skipTargetMealType,
+              reason: skipReason,
+            }
+          : {
+              subscriptionId: activeSub.id,
+              mealType: skipTargetMealType,
+              reason: skipReason,
+              mealId: currentTabMeal?.id,
+            };
+
       const res = await fetch("/api/meals/skip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subscriptionId: activeSub.id,
-          mealType: skipTargetMealType,
-          reason: skipReason,
-          mealId: currentTabMeal?.id,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const json = await res.json();
       if (!res.ok || json.error) {
         toast.error(json.error || "Could not skip meal.");
       } else {
-        const mealWord = skipTargetMealType === "dinner" ? "Dinner" : "Lunch";
-        toast.success(`${mealWord} skipped successfully.`, { duration: 5000 });
+        toast.success(json.message || "Meal skip confirmed!", { duration: 5000 });
         setSkipModalOpen(false);
         setSkipReason("");
+        setSkipMode("today");
         loadDashboard(true);
       }
     } catch (e) {
@@ -688,15 +703,23 @@ export default function CustomerDashboardPage() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => {
-                      setNewPref(activeSub.deliveryPreference || "gate");
-                      setPrefModalOpen(true);
-                    }}
-                    className="text-xs font-bold text-primary hover:underline self-start sm:self-auto font-subheading"
-                  >
-                    Change Preference
-                  </button>
+                  <div className="flex items-center gap-3 self-start sm:self-auto">
+                    <Link
+                      href="/account"
+                      className="text-xs font-bold text-foreground bg-white border border-border px-2.5 py-1 rounded-lg hover:bg-gray-100 font-subheading"
+                    >
+                      Edit Saved Address
+                    </Link>
+                    <button
+                      onClick={() => {
+                        setNewPref(activeSub.deliveryPreference || "gate");
+                        setPrefModalOpen(true);
+                      }}
+                      className="text-xs font-bold text-primary hover:underline font-subheading"
+                    >
+                      Change Preference
+                    </button>
+                  </div>
                 </div>
 
                 {/* ── SKIP & SHIFT ACTIONS ── */}
@@ -785,29 +808,47 @@ export default function CustomerDashboardPage() {
                         </div>
                       </div>
 
-                      {/* SKIP BUTTON */}
-                      <button
-                        onClick={() => {
-                          setSkipTargetMealType(activeMealTab as "lunch" | "dinner");
-                          setSkipModalOpen(true);
-                        }}
-                        disabled={!skipInfo?.allowed}
-                        className={`w-full py-4 px-6 rounded-2xl font-bold font-subheading text-sm transition-all flex items-center justify-center gap-2 shadow-sm ${
-                          skipInfo?.allowed
-                            ? "bg-white border-2 border-amber-400 text-amber-900 hover:bg-amber-50"
-                            : "bg-gray-100 border border-gray-200 text-gray-400 cursor-not-allowed"
-                        }`}
-                      >
-                        <AlertTriangle className="w-4 h-4 text-amber-600" />
-                        Skip Today&apos;s {activeMealTab === "dinner" ? "Dinner" : "Lunch"}
-                      </button>
+                      {/* SKIP BUTTONS (Single Day + Multi-Day Leave) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          onClick={() => {
+                            setSkipMode("today");
+                            setSkipTargetMealType(activeMealTab as "lunch" | "dinner");
+                            setSkipModalOpen(true);
+                          }}
+                          disabled={!skipInfo?.allowed}
+                          className={`w-full py-3.5 px-4 rounded-2xl font-bold font-subheading text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-sm ${
+                            skipInfo?.allowed
+                              ? "bg-white border-2 border-amber-400 text-amber-900 hover:bg-amber-50"
+                              : "bg-gray-100 border border-gray-200 text-gray-400 cursor-not-allowed"
+                          }`}
+                        >
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          Skip Today&apos;s {activeMealTab === "dinner" ? "Dinner" : "Lunch"}
+                        </button>
+
+                        <button
+                          onClick={() => {
+                            setSkipMode("multi");
+                            const tomorrowDate = new Date(Date.now() + 86400000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+                            setSkipStartDate(skipInfo?.allowed ? (data?.todayDate || tomorrowDate) : tomorrowDate);
+                            setSkipDaysCount(5);
+                            setSkipTargetMealType("all");
+                            setSkipModalOpen(true);
+                          }}
+                          className="w-full py-3.5 px-4 rounded-2xl font-bold font-subheading text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-sm bg-amber-50 border-2 border-amber-300 text-amber-950 hover:bg-amber-100"
+                        >
+                          <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+                          Apply Leave (Skip Next N Days)
+                        </button>
+                      </div>
 
                       {/* EXACT CUTOFF ERROR TEXT (PER USER SPEC) */}
                       {!skipInfo?.allowed && (
                         <p className="text-xs font-semibold text-center text-red-600 bg-red-50 p-2.5 rounded-xl border border-red-200">
                           {activeMealTab === "lunch"
-                            ? "Today's lunch can no longer be skipped because the cutoff time has passed."
-                            : "Today's dinner can no longer be skipped because the cutoff time has passed."}
+                            ? "Today's lunch cutoff passed — you can still apply Multi-Day Leave starting tomorrow!"
+                            : "Today's dinner cutoff passed — you can still apply Multi-Day Leave starting tomorrow!"}
                         </p>
                       )}
                     </div>
@@ -1019,10 +1060,14 @@ export default function CustomerDashboardPage() {
                 </div>
                 <div>
                   <h3 className="text-lg font-heading font-bold text-foreground">
-                    Are you sure you want to skip today&apos;s {skipTargetMealType === "dinner" ? "Dinner" : "Lunch"}?
+                    {skipMode === "multi"
+                      ? `Apply Multi-Day Leave (${skipDaysCount} Days)`
+                      : `Skip today's ${skipTargetMealType === "dinner" ? "Dinner" : "Lunch"}?`}
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+                    {skipMode === "multi"
+                      ? "Skip multiple days in one click — no daily clicking needed"
+                      : new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
                   </p>
                 </div>
               </div>
@@ -1034,36 +1079,107 @@ export default function CustomerDashboardPage() {
               </button>
             </div>
 
+            {/* Mode Switcher: Single Day vs Multi-Day N Days Leave */}
+            <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setSkipMode("today");
+                  if (skipTargetMealType === "all") setSkipTargetMealType("lunch");
+                }}
+                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                  skipMode === "today" ? "bg-white text-foreground shadow-xs" : "text-muted-foreground"
+                }`}
+              >
+                Single Day (Today)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSkipMode("multi");
+                  setSkipTargetMealType("all");
+                }}
+                className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                  skipMode === "multi" ? "bg-white text-primary shadow-xs" : "text-muted-foreground"
+                }`}
+              >
+                Skip Next N Days (Leave)
+              </button>
+            </div>
+
             {/* HIGHLIGHTED PROMISE: MEAL WILL NOT BE DEDUCTED */}
             <div className="p-4 bg-green-50 border border-green-200 rounded-2xl space-y-1">
               <p className="text-xs font-bold text-green-900 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-green-600" />
-                You will NOT lose this meal!
+                You will NOT lose any meals!
               </p>
               <p className="text-xs text-green-800 leading-relaxed">
-                It will remain available in your balance and carry forward to use anytime within your subscription validity period.
+                All skipped meals stay safe in your balance to use anytime within your subscription validity.
               </p>
             </div>
 
-            {/* SUMMARY DETAILS */}
-            <div className="space-y-2 text-xs bg-gray-50 p-4 rounded-2xl border border-gray-100">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Scheduled Menu:</span>
-                <span className="font-bold text-foreground text-right max-w-[200px]">
-                  {currentTabMeal?.menu || "Standard Homemade Thali"}
-                </span>
+            {skipMode === "multi" ? (
+              <div className="space-y-3 bg-gray-50 p-4 rounded-2xl border border-gray-200 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-foreground mb-1">Start Date *</label>
+                    <input
+                      type="date"
+                      value={skipStartDate}
+                      onChange={(e) => setSkipStartDate(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-border rounded-xl text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-foreground mb-1">Number of Days *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={skipDaysCount}
+                      onChange={(e) => setSkipDaysCount(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
+                      placeholder="e.g. 5"
+                      className="w-full px-3 py-2 bg-white border border-border rounded-xl text-xs font-bold text-primary"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-foreground mb-1">Which Meals to Skip?</label>
+                  <select
+                    value={skipTargetMealType}
+                    onChange={(e) => setSkipTargetMealType(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white border border-border rounded-xl text-xs font-bold"
+                  >
+                    <option value="all">All Scheduled Plan Meals (Lunch / Dinner)</option>
+                    <option value="lunch">Lunch Only</option>
+                    <option value="dinner">Dinner Only</option>
+                  </select>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Current Balance: <strong className="text-primary">{balance?.remainingMeals} Meals Remaining</strong>
+                </p>
               </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Skip Cutoff Deadline:</span>
-                <span className="font-bold text-foreground">
-                  {skipTargetMealType === "lunch" ? "4:00 AM IST" : "3:00 PM IST"}
-                </span>
+            ) : (
+              /* SUMMARY DETAILS */
+              <div className="space-y-2 text-xs bg-gray-50 p-4 rounded-2xl border border-gray-100">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Scheduled Menu:</span>
+                  <span className="font-bold text-foreground text-right max-w-[200px]">
+                    {currentTabMeal?.menu || "Standard Homemade Thali"}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Skip Cutoff Deadline:</span>
+                  <span className="font-bold text-foreground">
+                    {skipTargetMealType === "lunch" ? "4:00 AM IST" : "3:00 PM IST"}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Current Balance:</span>
+                  <span className="font-bold text-primary">{balance?.remainingMeals} Meals Remaining</span>
+                </div>
               </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Current Balance:</span>
-                <span className="font-bold text-primary">{balance?.remainingMeals} Meals Remaining</span>
-              </div>
-            </div>
+            )}
 
             {/* OPTIONAL SKIP REASON */}
             <div className="space-y-1.5">

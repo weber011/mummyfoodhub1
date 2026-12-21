@@ -6,6 +6,8 @@ import { sendSubscriptionActivatedFullEmail } from '@/lib/email';
 import { createNotification } from '@/lib/notifications';
 import { generateDailyMeals } from '@/lib/meals';
 import { getIstDateString, getAdminSettings } from '@/lib/settings';
+import { addDaysToIstDate, getIstDateStringToday } from '@/lib/delivery-timing';
+import { resolvePlanEntitlements } from '@/lib/plans';
 
 const ADMIN_USER = 'mummyfoodhubnoida';
 const ADMIN_PASS = 'webbybuilderranchi';
@@ -40,17 +42,29 @@ export async function PATCH(req: NextRequest) {
   if (!subReq) return NextResponse.json({ error: 'Request not found' }, { status: 404 });
 
   if (action === 'approve') {
-    const start = startDate || new Date().toISOString().split('T')[0];
-    // 56-day default validity for standard subscriptions
-    const validityDays = subReq.validityDays || 56;
-    const end = endDate || new Date(new Date(start).getTime() + validityDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const mealsCount = totalMeals !== undefined ? Number(totalMeals) : (subReq.totalMeals || 26);
-    const mType = mealType || subReq.mealType || (subReq.planName?.toLowerCase().includes('dinner') ? 'dinner' : 'lunch');
+    const start = startDate || getIstDateStringToday();
+    const resolved = resolvePlanEntitlements({
+      id: subReq.planId,
+      name: subReq.planName,
+      price: subReq.planPrice,
+      basePlan: subReq.basePlan,
+      mealType: subReq.mealType,
+      totalMeals: subReq.totalMeals,
+      validityDays: subReq.validityDays,
+    });
+    const validityDays = Number(subReq.validityDays || resolved.validityDays || 56);
+    const end = endDate || addDaysToIstDate(start, validityDays - 1);
+    const mealsCount = totalMeals !== undefined ? Number(totalMeals) : (subReq.totalMeals || resolved.totalMeals);
+    const mType = mealType || subReq.mealType || resolved.mealType;
     const pref = deliveryPreference || subReq.deliveryPreference || 'gate';
+
+    const lunchTotalMeals = mType === 'dinner' ? 0 : (resolved.lunchMeals || (mType === 'lunch' ? mealsCount : 26));
+    const dinnerTotalMeals = mType === 'lunch' ? 0 : (resolved.dinnerMeals || (mType === 'dinner' ? mealsCount : 30));
+    const breakfastTotalMeals = subReq.hasBreakfastAddon || resolved.basePlan === 'full' ? (resolved.breakfastMeals || 26) : 0;
 
     const user = await getUserById(subReq.userId);
 
-    // Create subscription with all delivery details stored
+    // Create subscription with all delivery details & exact validity stored
     const sub = await createSubscription({
       userId: subReq.userId,
       planId: subReq.planId,
@@ -58,18 +72,26 @@ export async function PATCH(req: NextRequest) {
       planPrice: subReq.planPrice,
       startDate: start,
       endDate: end,
+      validityDays,
       status: 'active',
       totalMeals: mealsCount,
       usedMeals: 0,
       skippedMeals: 0,
       expiredMeals: 0,
+      transferredMeals: 0,
+      lunchTotalMeals,
+      lunchUsedMeals: 0,
+      dinnerTotalMeals,
+      dinnerUsedMeals: 0,
+      breakfastTotalMeals,
+      breakfastUsedMeals: 0,
       mealType: mType,
       deliveryPreference: pref,
       deliveryInstructions: subReq.deliveryInstructions || '',
       houseNumber: subReq.houseNumber || '',
       building: subReq.building || '',
       discountPercentage: 10,
-      basePlan: subReq.basePlan,
+      basePlan: subReq.basePlan || resolved.basePlan,
       hasBreakfastAddon: subReq.hasBreakfastAddon,
       separateAddresses: subReq.separateAddresses,
       breakfastDelivery: subReq.breakfastDelivery,

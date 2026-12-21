@@ -12,24 +12,34 @@ import { TodayMealsTab } from "@/components/admin/TodayMealsTab";
 import { FoodPrepTab } from "@/components/admin/FoodPrepTab";
 import { SkippedMealsTab } from "@/components/admin/SkippedMealsTab";
 import { MealSettingsTab } from "@/components/admin/MealSettingsTab";
+import { EmailAndTermsTab } from "@/components/admin/EmailAndTermsTab";
+import { SubscriptionPlansTab } from "@/components/admin/SubscriptionPlansTab";
 import { SECTOR_OPTIONS } from "@/lib/delivery-locations";
+import {
+  DEFAULT_SUBSCRIPTION_PLANS,
+  MAX_MONTHLY_SPECIAL_MEAL_EDITS,
+  getCanonicalPlans,
+  isWithinDeliveredEditWindow,
+} from "@/lib/plans";
+import { addDaysToIstDate, getIstDateStringToday } from "@/lib/delivery-timing";
 import { ORDER_STATUS_LABELS, type OrderStatus } from "@/lib/types";
 
 const TABS = [
   { id: "orders", label: "Orders", icon: ShoppingBag },
-  { id: "todaymeals", label: "Today's Meals", icon: Utensils },
-  { id: "foodprep", label: "Food Prep Report", icon: ListOrdered },
-  { id: "skippedmeals", label: "Skipped Meals", icon: AlertCircle },
-  { id: "subrequests", label: "Sub Requests", icon: Bell },
   { id: "customersubs", label: "Customer Subs", icon: CreditCard },
-  { id: "mealsettings", label: "Meal Settings", icon: Settings },
-  { id: "users", label: "Users", icon: Menu },
+  { id: "subrequests", label: "Sub Requests", icon: Bell },
+  { id: "todaymeals", label: "Today's Meals", icon: Utensils },
+  { id: "foodprep", label: "Food Prep", icon: ListOrdered },
+  { id: "skippedmeals", label: "Leaves & Skips", icon: AlertCircle },
+  { id: "users", label: "Customers", icon: Menu },
+  { id: "menu", label: "Daily Menu & Mail", icon: Menu },
+  { id: "subscription", label: "Plans Setup", icon: CreditCard },
+  { id: "emailterms", label: "Emails & T&C", icon: Send },
+  { id: "mealsettings", label: "Meal Timing", icon: Settings },
   { id: "coupons", label: "Coupons", icon: Settings },
-  { id: "menu", label: "Daily Menu", icon: Menu },
-  { id: "catalog", label: "Full Menu Catalog", icon: Menu },
+  { id: "catalog", label: "Catalog", icon: Menu },
   { id: "categories", label: "Categories", icon: Home },
-  { id: "hero", label: "Hero Section", icon: Home },
-  { id: "subscription", label: "Subscription Plans", icon: CreditCard },
+  { id: "hero", label: "Hero", icon: Home },
   { id: "orderform", label: "Order Form", icon: ShoppingBag },
   { id: "settings", label: "Site Settings", icon: Settings },
 ];
@@ -66,7 +76,9 @@ export default function AdminPage() {
     customerName: "",
     customerEmail: "",
     customerPhone: "",
-    basePlan: "lunch" as "lunch" | "dinner" | "lunch_and_dinner" | "full" | "complete",
+    planId: "",
+    mealSlot: "lunch" as "lunch" | "dinner",
+    basePlan: "lunch" as "basic" | "lunch" | "dinner" | "lunch_and_dinner" | "full" | "complete" | "custom",
     hasBreakfastAddon: false,
     startDate: new Date().toISOString().split("T")[0],
     paymentStatus: "paid",
@@ -123,11 +135,15 @@ export default function AdminPage() {
 
   // Orders Filters
   const [orderStatusFilter, setOrderStatusFilter] = useState("all");
+  const [orderPeriodFilter, setOrderPeriodFilter] = useState<"daily" | "weekly" | "monthly" | "all">("daily");
+  const [orderDateAnchor, setOrderDateAnchor] = useState<string>(() => getIstDateStringToday());
+  const [orderPage, setOrderPage] = useState<number>(1);
   const [orderSearch, setOrderSearch] = useState("");
   const [newOrdersCount, setNewOrdersCount] = useState(0);
 
-  // Customer Subscriptions Monthly Filters, Pagination & Daily Ticking State
-  const todayIstStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  // Customer Subscriptions Period, Monthly Filters, Pagination & Daily Ticking State
+  const todayIstStr = getIstDateStringToday();
+  const [subPeriodMode, setSubPeriodMode] = useState<"daily" | "weekly" | "monthly" | "all">("monthly");
   const [subMonthFilter, setSubMonthFilter] = useState<string>(todayIstStr.slice(0, 7));
   const [subMonthMode, setSubMonthMode] = useState<"active_in" | "started_in">("active_in");
   const [subStatusFilter, setSubStatusFilter] = useState<string>("all");
@@ -137,9 +153,19 @@ export default function AdminPage() {
   const [trackingDate, setTrackingDate] = useState<string>(todayIstStr);
   const [updatingSlotKey, setUpdatingSlotKey] = useState<string | null>(null);
 
-  // Users Monthly Filter State
+  // Users Period & Monthly Filter State
+  const [userPeriodFilter, setUserPeriodFilter] = useState<"daily" | "weekly" | "monthly" | "all">("monthly");
   const [userMonthFilter, setUserMonthFilter] = useState<string>("all");
   const [userSearch, setUserSearch] = useState<string>("");
+  const [userPage, setUserPage] = useState<number>(1);
+
+  // Admin Edit Modals (Order Customer Details, User Account, Customer Subscription)
+  const [editingOrder, setEditingOrder] = useState<any>(null);
+  const [savingOrderEdit, setSavingOrderEdit] = useState(false);
+  const [editingUser, setEditingUser] = useState<any>(null);
+  const [savingUserEdit, setSavingUserEdit] = useState(false);
+  const [editingSub, setEditingSub] = useState<any>(null);
+  const [savingSubEdit, setSavingSubEdit] = useState(false);
 
   // Daily Menu Email Broadcast & Thali Selections State
   const [menuEmailAudience, setMenuEmailAudience] = useState<"subscribers" | "all">("subscribers");
@@ -213,8 +239,7 @@ export default function AdminPage() {
 
   const handleStatusChange = async (orderId: string, newStatus: string) => {
     try {
-      setOrders(orders.map(o => o.id === orderId ? { ...o, status: newStatus } : o));
-      await fetch("/api/admin/orders", {
+      const res = await fetch("/api/admin/orders", {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -222,8 +247,138 @@ export default function AdminPage() {
         },
         body: JSON.stringify({ orderId, status: newStatus })
       });
+      const json = await res.json();
+      if (!res.ok) {
+        alert(json.error || "Failed to update order status.");
+        fetchOrders(creds.u, creds.p, true);
+        return;
+      }
+      if (json.order) {
+        setOrders(prev => prev.map(o => o.id === orderId ? json.order : o));
+      } else {
+        fetchOrders(creds.u, creds.p, true);
+      }
     } catch (e) {
       alert("Failed to update status.");
+      fetchOrders(creds.u, creds.p, true);
+    }
+  };
+
+  const handleSaveOrderEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    setSavingOrderEdit(true);
+    try {
+      const res = await fetch("/api/admin/orders", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Basic " + Buffer.from(`${creds.u}:${creds.p}`).toString("base64"),
+        },
+        body: JSON.stringify({
+          orderId: editingOrder.id,
+          action: "edit_details",
+          customerDetails: {
+            customerName: editingOrder.customerName,
+            customerEmail: editingOrder.customerEmail,
+            customerPhone: editingOrder.customerPhone,
+            address: editingOrder.address,
+            sector: editingOrder.sector,
+            landmark: editingOrder.landmark,
+            notes: editingOrder.notes,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update order details");
+      setOrders(prev => prev.map(o => (o.id === editingOrder.id ? json.order : o)));
+      setEditingOrder(null);
+      alert("Order customer/delivery details updated!");
+    } catch (err: any) {
+      alert(err.message || "Error updating order details.");
+    } finally {
+      setSavingOrderEdit(false);
+    }
+  };
+
+  const handleSaveUserEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingUserEdit(true);
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Basic " + Buffer.from(`${creds.u}:${creds.p}`).toString("base64"),
+        },
+        body: JSON.stringify({
+          userId: editingUser.id,
+          updates: {
+            name: editingUser.name,
+            email: editingUser.email,
+            phone: editingUser.phone,
+            address: editingUser.address,
+            sector: editingUser.sector,
+            landmark: editingUser.landmark,
+            deliveryType: editingUser.deliveryType,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update user");
+      setUsers(prev => prev.map(u => (u.id === editingUser.id ? json.user : u)));
+      fetchCustomerSubs(creds.u, creds.p);
+      setEditingUser(null);
+      alert("Customer details updated successfully!");
+    } catch (err: any) {
+      alert(err.message || "Error updating customer details.");
+    } finally {
+      setSavingUserEdit(false);
+    }
+  };
+
+  const handleSaveSubEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSub) return;
+    setSavingSubEdit(true);
+    try {
+      const res = await fetch("/api/admin/subscriptions", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Basic " + Buffer.from(`${creds.u}:${creds.p}`).toString("base64"),
+        },
+        body: JSON.stringify({
+          id: editingSub.id,
+          updates: {
+            customerName: editingSub.customerName,
+            customerEmail: editingSub.customerEmail,
+            customerPhone: editingSub.customerPhone,
+            address: editingSub.address,
+            sector: editingSub.sector,
+            landmark: editingSub.landmark,
+            planName: editingSub.planName,
+            planPrice: Number(editingSub.planPrice || 0),
+            startDate: editingSub.startDate,
+            endDate: editingSub.endDate,
+            validityDays: Number(editingSub.validityDays || 60),
+            totalMeals: Number(editingSub.totalMeals || 0),
+            usedMeals: Number(editingSub.usedMeals || 0),
+            status: editingSub.status,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update subscription");
+      setCustomerSubs(prev => prev.map(s => (s.id === editingSub.id ? json.subscription : s)));
+      fetchUsers(creds.u, creds.p);
+      setEditingSub(null);
+      alert("Subscriber & plan details updated!");
+    } catch (err: any) {
+      alert(err.message || "Error updating subscription.");
+    } finally {
+      setSavingSubEdit(false);
     }
   };
 
@@ -754,37 +909,91 @@ export default function AdminPage() {
             {activeTab === "mealsettings" && <MealSettingsTab creds={creds} />}
 
             {/* ── UPGRADED ORDERS TAB ── */}
-            {activeTab === "orders" && (
+            {activeTab === "orders" && (() => {
+              const weekStartStr = addDaysToIstDate(orderDateAnchor, -6);
+              const monthPrefix = orderDateAnchor.slice(0, 7);
+
+              const filteredOrders = orders.filter((order: any) => {
+                const istOrderDate = order.scheduledDate || new Date(order.createdAt).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+                const createdIstDate = new Date(order.createdAt).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+                const refDate = createdIstDate || istOrderDate;
+                if (orderPeriodFilter === "daily" && refDate !== orderDateAnchor) return false;
+                if (orderPeriodFilter === "weekly" && (refDate < weekStartStr || refDate > orderDateAnchor)) return false;
+                if (orderPeriodFilter === "monthly" && !refDate.startsWith(monthPrefix)) return false;
+                return true;
+              });
+
+              const ORDER_PAGE_SIZE = 10;
+              const orderTotalPages = Math.max(1, Math.ceil(filteredOrders.length / ORDER_PAGE_SIZE));
+              const safeOrderPage = Math.min(orderPage, orderTotalPages);
+              const pagedOrders = filteredOrders.slice((safeOrderPage - 1) * ORDER_PAGE_SIZE, safeOrderPage * ORDER_PAGE_SIZE);
+
+              return (
               <div className="bg-white rounded-2xl border border-border shadow-sm">
-                <div className="p-6 border-b border-border">
-                  <div className="flex flex-col md:flex-row justify-between items-center gap-4 mb-6">
-                    <h2 className="text-xl font-heading font-bold text-foreground flex items-center gap-2">
-                      📦 Order Management 
-                      {newOrdersCount > 0 && <span className="bg-red-500 text-white text-xs px-2 py-0.5 rounded-full animate-pulse">🔔 {newOrdersCount} New</span>}
-                    </h2>
-                    <button onClick={() => fetchOrders(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline">Refresh</button>
+                <div className="p-5 sm:p-6 border-b border-border space-y-4">
+                  <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
+                    <div>
+                      <h2 className="text-xl font-heading font-bold text-foreground flex items-center gap-2 flex-wrap">
+                        📦 Received Orders ({filteredOrders.length} / {orders.length})
+                        {newOrdersCount > 0 && <span className="bg-red-500 text-white text-xs px-2 py-0.5 rounded-full animate-pulse">🔔 {newOrdersCount} Pending</span>}
+                      </h2>
+                      <p className="text-xs text-muted-foreground font-subheading mt-0.5">
+                        Filtered by Daily / Weekly / Monthly view • Delivered status locks cleanly after 2 hours
+                      </p>
+                    </div>
+                    <button onClick={() => fetchOrders(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline self-start sm:self-auto flex items-center gap-1">
+                      <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                    </button>
+                  </div>
+
+                  {/* Daily / Weekly / Monthly / All Tabs */}
+                  <div className="flex flex-wrap items-center gap-2 bg-gray-50 p-3 rounded-xl border border-border">
+                    <span className="text-[11px] font-bold uppercase text-muted-foreground mr-1">View:</span>
+                    {(["daily", "weekly", "monthly", "all"] as const).map((period) => (
+                      <button
+                        key={period}
+                        type="button"
+                        onClick={() => { setOrderPeriodFilter(period); setOrderPage(1); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors ${
+                          orderPeriodFilter === period
+                            ? "bg-primary text-white shadow-xs"
+                            : "bg-white border border-border text-foreground hover:bg-gray-100"
+                        }`}
+                      >
+                        {period === "all" ? "All Time" : period}
+                      </button>
+                    ))}
+                    {orderPeriodFilter !== "all" && (
+                      <input
+                        type="date"
+                        value={orderDateAnchor}
+                        onChange={(e) => { setOrderDateAnchor(e.target.value); setOrderPage(1); }}
+                        className="ml-auto border border-border rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white"
+                      />
+                    )}
                   </div>
                   
-                  <div className="flex flex-col md:flex-row gap-4">
+                  <div className="flex flex-col md:flex-row gap-3">
                     <div className="flex-1 relative">
-                      <Search className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                       <input 
                         type="text" 
                         placeholder="Search order number, name, phone..." 
-                        className="w-full pl-10 pr-4 py-2 border border-border rounded-lg text-sm"
+                        className="w-full pl-9 pr-4 py-2 border border-border rounded-xl text-xs sm:text-sm"
                         value={orderSearch}
                         onChange={(e) => setOrderSearch(e.target.value)}
-                        onBlur={() => fetchOrders(creds.u, creds.p)}
-                        onKeyDown={(e) => e.key === 'Enter' && fetchOrders(creds.u, creds.p)}
+                        onBlur={() => { setOrderPage(1); fetchOrders(creds.u, creds.p); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { setOrderPage(1); fetchOrders(creds.u, creds.p); } }}
                       />
                     </div>
-                    <div className="w-48 relative">
-                      <Filter className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <div className="w-full md:w-52 relative">
+                      <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                       <select 
-                        className="w-full pl-10 pr-4 py-2 border border-border rounded-lg text-sm appearance-none bg-white"
+                        className="w-full pl-9 pr-4 py-2 border border-border rounded-xl text-xs sm:text-sm appearance-none bg-white font-bold"
                         value={orderStatusFilter}
                         onChange={(e) => {
                           setOrderStatusFilter(e.target.value);
+                          setOrderPage(1);
                           setTimeout(() => fetchOrders(creds.u, creds.p), 50);
                         }}
                       >
@@ -804,13 +1013,19 @@ export default function AdminPage() {
                   <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>
                 ) : (
                   <div className="divide-y divide-border">
-                    {orders.length === 0 ? <p className="text-center text-muted-foreground py-20">No orders found.</p> : null}
-                    {orders.map(order => (
-                      <div key={order.id} className={`p-6 hover:bg-gray-50 transition-colors ${order.status === 'pending' ? 'bg-yellow-50/30' : ''}`}>
+                    {pagedOrders.length === 0 ? <p className="text-center text-muted-foreground py-20 text-sm">No orders found in this {orderPeriodFilter} view.</p> : null}
+                    {pagedOrders.map(order => {
+                      const deliveredWin = order.status === "delivered"
+                        ? isWithinDeliveredEditWindow(order.deliveredAt || order.updatedAt)
+                        : { editable: true, minutesRemaining: 120 };
+                      const isLockedDelivered = order.status === "delivered" && !deliveredWin.editable;
+
+                      return (
+                      <div key={order.id} className={`p-5 sm:p-6 hover:bg-gray-50 transition-colors ${order.status === 'pending' ? 'bg-yellow-50/30' : ''}`}>
                         <div className="flex flex-col md:flex-row justify-between gap-4">
                           
-                          <div className="flex-1">
-                            <div className="flex items-center gap-3 mb-2">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2.5 flex-wrap mb-2">
                               <span className="font-bold text-lg font-heading">{order.orderNumber || `Order #${order.id.slice(-8).toUpperCase()}`}</span>
                               <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider ${
                                 order.status === 'pending' ? 'bg-yellow-100 text-yellow-700 border border-yellow-200' :
@@ -822,19 +1037,44 @@ export default function AdminPage() {
                               }`}>
                                 {ORDER_STATUS_LABELS[order.status as OrderStatus] || (order.status === 'pending' ? 'Pending Approval' : order.status)}
                               </span>
+                              {order.advanceHalfDeliveryApplied && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                  ⏰ 12h+ Advance (50% OFF Delivery)
+                                </span>
+                              )}
+                              {order.status === "delivered" && (
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isLockedDelivered
+                                    ? "bg-gray-200 text-gray-700 border-gray-300"
+                                    : "bg-amber-100 text-amber-800 border-amber-300"
+                                }`}>
+                                  {isLockedDelivered
+                                    ? "🔒 Locked (>2h since delivery)"
+                                    : `✏️ Editable (${deliveredWin.minutesRemaining}m left)`}
+                                </span>
+                              )}
                             </div>
                             
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm mt-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm mt-3">
                               <div>
-                                <p className="text-muted-foreground text-xs font-bold uppercase mb-1">Customer</p>
+                                <div className="flex items-center justify-between mb-1">
+                                  <p className="text-muted-foreground text-xs font-bold uppercase">Customer</p>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingOrder({ ...order })}
+                                    className="text-[11px] font-bold text-primary hover:underline flex items-center gap-1"
+                                  >
+                                    <Edit2 className="w-3 h-3" /> Edit Details
+                                  </button>
+                                </div>
                                 <p className="font-medium text-foreground">{order.customerName}</p>
-                                <p className="text-muted-foreground">{order.customerPhone} • {order.customerEmail}</p>
+                                <p className="text-muted-foreground text-xs break-all">{order.customerPhone} • {order.customerEmail}</p>
                               </div>
                               <div>
                                 <p className="text-muted-foreground text-xs font-bold uppercase mb-1">Delivery Info</p>
                                 <p className="font-medium text-foreground">{order.address}, Sector {order.sector}</p>
-                                {order.landmark && <p className="text-muted-foreground">Landmark: {order.landmark}</p>}
-                                <p className="text-muted-foreground">{order.deliveryType} • {order.deliveryTime}</p>
+                                {order.landmark && <p className="text-muted-foreground text-xs">Landmark: {order.landmark}</p>}
+                                <p className="text-muted-foreground text-xs">{order.deliveryType} • {order.deliveryTime}</p>
                                 {order.location?.mapsUrl && (
                                   <a
                                     href={order.location.mapsUrl}
@@ -850,7 +1090,7 @@ export default function AdminPage() {
                             </div>
 
                             <div className="mt-4">
-                              <p className="text-muted-foreground text-xs font-bold uppercase mb-1.5">Ordered Items & Selections</p>
+                              <p className="text-muted-foreground text-xs font-bold uppercase mb-1.5">Ordered Items &amp; Selections</p>
                               <div className="bg-white border border-border rounded-xl p-3.5 w-full max-w-xl shadow-xs divide-y divide-border/60">
                                 {(() => {
                                   const itemsList = Array.isArray(order.items)
@@ -877,7 +1117,6 @@ export default function AdminPage() {
                                           <span className="font-bold text-foreground shrink-0 ml-3">₹{(i.price || 0) * (i.quantity || 1)}</span>
                                         </div>
 
-                                        {/* Sabji choices */}
                                         {sabjis.length > 0 && (
                                           <div className="mt-1 flex flex-wrap gap-1">
                                             <span className="text-[11px] font-bold text-orange-800 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md">
@@ -886,7 +1125,6 @@ export default function AdminPage() {
                                           </div>
                                         )}
 
-                                        {/* Add-ons */}
                                         {addons.length > 0 && (
                                           <div className="mt-1 flex flex-wrap gap-1">
                                             {addons.map((a: any, aIdx: number) => (
@@ -903,7 +1141,6 @@ export default function AdminPage() {
                               </div>
                             </div>
 
-                            {/* Custom Form Fields */}
                             {order.customFields && Object.keys(order.customFields).length > 0 && (
                               <div className="mt-3 p-3 bg-blue-50/70 border border-blue-200/80 rounded-xl text-xs space-y-1 w-full max-w-xl">
                                 <p className="font-bold text-blue-900 uppercase tracking-wider">Custom Order Details</p>
@@ -915,7 +1152,6 @@ export default function AdminPage() {
                               </div>
                             )}
 
-                            {/* UTR / Transaction ID */}
                             {order.utr && (
                               <div className="mt-2 text-xs bg-purple-50 text-purple-900 p-2 rounded-lg border border-purple-200 inline-block font-mono">
                                 <strong>UPI UTR / Ref:</strong> {order.utr}
@@ -946,9 +1182,12 @@ export default function AdminPage() {
                                 </button>
                               ) : (
                                 <div className="space-y-2">
-                                  <label className="text-xs font-bold text-muted-foreground uppercase block">Update Status (Syncs Live to Website)</label>
+                                  <label className="text-xs font-bold text-muted-foreground uppercase block">
+                                    {isLockedDelivered ? "Locked (Delivered > 2h ago)" : "Update Status (Syncs Live)"}
+                                  </label>
                                   <select
-                                    className="w-full border border-border rounded-xl p-3 text-sm font-bold bg-white"
+                                    disabled={isLockedDelivered}
+                                    className="w-full border border-border rounded-xl p-3 text-sm font-bold bg-white disabled:opacity-50 disabled:cursor-not-allowed"
                                     value={order.status}
                                     onChange={(e) => handleStatusChange(order.id, e.target.value)}
                                   >
@@ -961,8 +1200,9 @@ export default function AdminPage() {
                                   <div className="grid grid-cols-3 gap-1.5">
                                     <button
                                       type="button"
+                                      disabled={isLockedDelivered}
                                       onClick={() => handleStatusChange(order.id, "preparing")}
-                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors disabled:opacity-40 ${
                                         order.status === "preparing" ? "bg-orange-600 text-white border-orange-600" : "bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100"
                                       }`}
                                     >
@@ -970,8 +1210,9 @@ export default function AdminPage() {
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={isLockedDelivered}
                                       onClick={() => handleStatusChange(order.id, "out_for_delivery")}
-                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors disabled:opacity-40 ${
                                         order.status === "out_for_delivery" ? "bg-purple-600 text-white border-purple-600" : "bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100"
                                       }`}
                                     >
@@ -979,8 +1220,9 @@ export default function AdminPage() {
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={isLockedDelivered}
                                       onClick={() => handleStatusChange(order.id, "delivered")}
-                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors disabled:opacity-40 ${
                                         order.status === "delivered" ? "bg-green-600 text-white border-green-600" : "bg-green-50 text-green-800 border-green-200 hover:bg-green-100"
                                       }`}
                                     >
@@ -994,11 +1236,39 @@ export default function AdminPage() {
 
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
+
+                    {orderTotalPages > 1 && (
+                      <div className="p-4 flex items-center justify-between bg-gray-50">
+                        <span className="text-xs font-bold text-muted-foreground">
+                          Page {safeOrderPage} of {orderTotalPages}
+                        </span>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={safeOrderPage <= 1}
+                            onClick={() => setOrderPage(p => Math.max(1, p - 1))}
+                            className="px-3 py-1.5 rounded-lg border border-border bg-white text-xs font-bold disabled:opacity-40"
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            disabled={safeOrderPage >= orderTotalPages}
+                            onClick={() => setOrderPage(p => Math.min(orderTotalPages, p + 1))}
+                            className="px-3 py-1.5 rounded-lg border border-border bg-white text-xs font-bold disabled:opacity-40"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* ── SUBSCRIPTION REQUESTS TAB ── */}
             {activeTab === "subrequests" && (
@@ -1107,73 +1377,137 @@ export default function AdminPage() {
                 new Set(users.map(u => (u.createdAt ? String(u.createdAt).slice(0, 7) : "")).filter(Boolean))
               ).sort((a, b) => b.localeCompare(a));
 
+              const weekStartStr = addDaysToIstDate(todayIstStr, -6);
+
               const filteredUsers = users.filter(u => {
-                if (userMonthFilter !== "all" && !(u.createdAt || "").startsWith(userMonthFilter)) return false;
+                const createdIst = u.createdAt ? new Date(u.createdAt).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) : "";
+                if (userPeriodFilter === "daily" && createdIst !== todayIstStr) return false;
+                if (userPeriodFilter === "weekly" && (createdIst < weekStartStr || createdIst > todayIstStr)) return false;
+                if (userPeriodFilter === "monthly") {
+                  const targetMonth = userMonthFilter === "all" ? todayIstStr.slice(0, 7) : userMonthFilter;
+                  if (userMonthFilter !== "all" && !createdIst.startsWith(targetMonth)) return false;
+                }
+                if (userMonthFilter !== "all" && userPeriodFilter === "all" && !(u.createdAt || "").startsWith(userMonthFilter)) return false;
                 if (userSearch.trim()) {
                   const q = userSearch.toLowerCase();
                   if (
                     !(u.name || "").toLowerCase().includes(q) &&
                     !(u.email || "").toLowerCase().includes(q) &&
-                    !(u.phone || "").includes(q)
+                    !(u.phone || "").includes(q) &&
+                    !(u.address || "").toLowerCase().includes(q)
                   ) return false;
                 }
                 return true;
               });
 
+              const USER_PAGE_SIZE = 15;
+              const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / USER_PAGE_SIZE));
+              const safeUserPage = Math.min(userPage, totalUserPages);
+              const pagedUsers = filteredUsers.slice((safeUserPage - 1) * USER_PAGE_SIZE, safeUserPage * USER_PAGE_SIZE);
+
               return (
-                <div className="bg-white rounded-2xl border border-border p-6 shadow-sm space-y-5">
+                <div className="bg-white rounded-2xl border border-border p-5 sm:p-6 shadow-sm space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
                       <h2 className="text-xl font-heading font-bold text-foreground">
                         👥 Customers ({filteredUsers.length} / {users.length})
                       </h2>
-                      <p className="text-xs text-muted-foreground font-subheading">Filter registered customers by signup month or search</p>
+                      <p className="text-xs text-muted-foreground font-subheading">
+                        Filter Daily / Weekly / Monthly &amp; edit customer email, phone, or saved delivery address anytime
+                      </p>
                     </div>
-                    <button onClick={() => fetchUsers(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline self-start sm:self-auto">Refresh</button>
+                    <button onClick={() => fetchUsers(creds.u, creds.p)} className="text-primary text-sm font-bold hover:underline self-start sm:self-auto flex items-center gap-1">
+                      <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                    </button>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-3 bg-gray-50 p-3 rounded-xl border border-border">
-                    <div className="relative flex-1">
-                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                      <input
-                        type="text"
-                        placeholder="Search customer name, email, phone..."
-                        value={userSearch}
-                        onChange={e => setUserSearch(e.target.value)}
-                        className="w-full pl-9 pr-3 py-2 bg-white border border-border rounded-lg text-xs"
-                      />
-                    </div>
-                    <select
-                      value={userMonthFilter}
-                      onChange={e => setUserMonthFilter(e.target.value)}
-                      className="border border-border bg-white rounded-lg px-3 py-2 text-xs font-bold"
-                    >
-                      <option value="all">All Months ({users.length})</option>
-                      {userMonths.map(m => (
-                        <option key={m} value={m}>
-                          {new Date(`${m}-01`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
-                        </option>
+                  {/* Period + Search Controls */}
+                  <div className="bg-gray-50 p-3 rounded-xl border border-border space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold uppercase text-muted-foreground mr-1">Filter:</span>
+                      {(["daily", "weekly", "monthly", "all"] as const).map((period) => (
+                        <button
+                          key={period}
+                          type="button"
+                          onClick={() => { setUserPeriodFilter(period); setUserPage(1); }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors ${
+                            userPeriodFilter === period
+                              ? "bg-primary text-white shadow-xs"
+                              : "bg-white border border-border text-foreground hover:bg-gray-100"
+                          }`}
+                        >
+                          {period === "all" ? "All Time" : period}
+                        </button>
                       ))}
-                    </select>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <div className="relative flex-1">
+                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                        <input
+                          type="text"
+                          placeholder="Search customer name, email, phone, address..."
+                          value={userSearch}
+                          onChange={e => { setUserSearch(e.target.value); setUserPage(1); }}
+                          className="w-full pl-9 pr-3 py-2 bg-white border border-border rounded-lg text-xs"
+                        />
+                      </div>
+                      <select
+                        value={userMonthFilter}
+                        onChange={e => { setUserMonthFilter(e.target.value); setUserPage(1); }}
+                        className="border border-border bg-white rounded-lg px-3 py-2 text-xs font-bold"
+                      >
+                        <option value="all">All Months ({users.length})</option>
+                        {userMonths.map(m => (
+                          <option key={m} value={m}>
+                            {new Date(`${m}-01`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {loadingUsers ? (
                     <div className="flex justify-center py-10"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>
                   ) : (
-                    <div className="space-y-2">
-                      {filteredUsers.length === 0 ? <p className="text-center text-muted-foreground py-10">No users found for this filter.</p> : null}
-                      {filteredUsers.map(u => (
-                        <div key={u.id} className="border border-border rounded-lg p-3 flex justify-between items-center bg-gray-50">
-                          <div>
-                            <p className="font-bold text-sm">{u.name}</p>
-                            <p className="text-xs text-muted-foreground">{u.email} {u.phone ? `• ${u.phone}` : ''}</p>
+                    <div className="space-y-2.5">
+                      {pagedUsers.length === 0 ? <p className="text-center text-muted-foreground py-10 text-sm">No customers found for this filter.</p> : null}
+                      {pagedUsers.map(u => (
+                        <div key={u.id} className="border border-border rounded-xl p-3.5 flex flex-col sm:flex-row justify-between sm:items-center gap-3 bg-gray-50">
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="font-bold text-sm text-foreground">{u.name}</p>
+                            <p className="text-xs text-muted-foreground break-all">{u.email} {u.phone ? `• ${u.phone}` : ''}</p>
+                            {u.address && (
+                              <p className="text-[11px] text-foreground/75 flex items-center gap-1 pt-0.5">
+                                <MapPin className="w-3 h-3 text-primary shrink-0" />
+                                <span>{u.address}{u.sector ? `, Sector ${u.sector}` : ''}</span>
+                              </p>
+                            )}
                           </div>
-                          <div className="text-xs text-muted-foreground text-right">
-                            <p>Joined {new Date(u.createdAt).toLocaleDateString("en-IN")}</p>
-                            <p>{u.hasPlacedOrder ? "Has Ordered" : "No Orders"}</p>
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <div className="text-xs text-muted-foreground sm:text-right">
+                              <p>Joined {new Date(u.createdAt).toLocaleDateString("en-IN")}</p>
+                              <p>{u.hasPlacedOrder ? "Has Ordered" : "No Orders Yet"}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setEditingUser({ ...u })}
+                              className="px-3 py-1.5 rounded-lg bg-white border border-border text-xs font-bold text-primary hover:bg-primary hover:text-white transition-colors flex items-center gap-1"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" /> Edit
+                            </button>
                           </div>
                         </div>
                       ))}
+
+                      {totalUserPages > 1 && (
+                        <div className="flex items-center justify-between pt-3 border-t border-border">
+                          <span className="text-xs text-muted-foreground font-bold">Page {safeUserPage} of {totalUserPages}</span>
+                          <div className="flex gap-2">
+                            <button type="button" disabled={safeUserPage <= 1} onClick={() => setUserPage(p => Math.max(1, p - 1))} className="px-3 py-1.5 rounded-lg border border-border text-xs font-bold disabled:opacity-40">Previous</button>
+                            <button type="button" disabled={safeUserPage >= totalUserPages} onClick={() => setUserPage(p => Math.min(totalUserPages, p + 1))} className="px-3 py-1.5 rounded-lg border border-border text-xs font-bold disabled:opacity-40">Next</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1190,8 +1524,14 @@ export default function AdminPage() {
               });
               const availableMonths = Array.from(monthSet).filter(Boolean).sort((a, b) => b.localeCompare(a));
 
+              const subWeekStart = addDaysToIstDate(trackingDate, -6);
+
               const filteredSubs = customerSubs.filter((sub: any) => {
-                if (subMonthFilter !== "all") {
+                if (subPeriodMode === "daily") {
+                  if (sub.startDate > trackingDate || sub.endDate < trackingDate) return false;
+                } else if (subPeriodMode === "weekly") {
+                  if (sub.startDate > trackingDate || sub.endDate < subWeekStart) return false;
+                } else if (subPeriodMode === "monthly" && subMonthFilter !== "all") {
                   const sMonth = (sub.startDate || "").slice(0, 7);
                   const eMonth = (sub.endDate || sub.startDate || "").slice(0, 7);
                   if (subMonthMode === "started_in") {
@@ -1203,6 +1543,7 @@ export default function AdminPage() {
                 if (subStatusFilter !== "all" && sub.status !== subStatusFilter) return false;
                 if (subPlanFilter !== "all") {
                   const bp = sub.basePlan || sub.mealType || "";
+                  if (subPlanFilter === "basic" && bp !== "basic") return false;
                   if (subPlanFilter === "lunch" && bp !== "lunch") return false;
                   if (subPlanFilter === "dinner" && bp !== "dinner") return false;
                   if (subPlanFilter === "lunch_and_dinner" && bp !== "lunch_and_dinner" && bp !== "complete" && bp !== "both") return false;
@@ -1272,9 +1613,29 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* Month Tabs + Filters + Delivery Tracking Date */}
+                {/* Month Tabs + Daily/Weekly/Monthly Filter + Delivery Tracking Date */}
                 <div className="bg-gray-50 border border-border rounded-2xl p-4 space-y-3">
+                  {/* Period Quick Switcher: Daily / Weekly / Monthly / All */}
+                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-border/70">
+                    <span className="text-[11px] font-bold uppercase text-muted-foreground mr-1">Filter Period:</span>
+                    {(["daily", "weekly", "monthly", "all"] as const).map((period) => (
+                      <button
+                        key={period}
+                        type="button"
+                        onClick={() => { setSubPeriodMode(period); setSubPage(1); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors ${
+                          subPeriodMode === period
+                            ? "bg-foreground text-white shadow-xs"
+                            : "bg-white border border-border text-foreground hover:bg-gray-100"
+                        }`}
+                      >
+                        {period === "all" ? "All Time" : period}
+                      </button>
+                    ))}
+                  </div>
+
                   {/* Monthly Quick Pills */}
+                  {subPeriodMode === "monthly" && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     <span className="text-[11px] font-bold uppercase text-muted-foreground shrink-0 flex items-center gap-1">
                       <Calendar className="w-3.5 h-3.5 text-primary" /> Month:
@@ -1301,6 +1662,7 @@ export default function AdminPage() {
                       </button>
                     ))}
                   </div>
+                  )}
 
                   {/* Filter Controls Row */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
@@ -1342,6 +1704,7 @@ export default function AdminPage() {
                       className="bg-white border border-border rounded-xl px-3 py-2 text-xs font-bold"
                     >
                       <option value="all">All Plans</option>
+                      <option value="basic">Basic Plan (12 Meals)</option>
                       <option value="lunch">Lunch Plan</option>
                       <option value="dinner">Dinner Plan</option>
                       <option value="lunch_and_dinner">Lunch &amp; Dinner</option>
@@ -1378,6 +1741,14 @@ export default function AdminPage() {
                       const totalMeals = sub.totalMeals || 0;
                       const usedMeals = sub.usedMeals || 0;
                       const remainingMeals = totalMeals ? Math.max(0, totalMeals - usedMeals) : null;
+                      const trackMonthKey = trackingDate.slice(0, 7);
+                      const monthSpecialEdits = sub.monthlySpecialEdits?.[trackMonthKey] ?? 0;
+
+                      const slotTimestamps = sub.dailyDeliveryTimestamps?.[trackingDate] || {};
+                      const lunchLocked = lunchCount > 0 && slotTimestamps.lunch && !isWithinDeliveredEditWindow(slotTimestamps.lunch).editable;
+                      const dinnerLocked = dinnerCount > 0 && slotTimestamps.dinner && !isWithinDeliveredEditWindow(slotTimestamps.dinner).editable;
+                      const breakfastLocked = breakfastCount > 0 && slotTimestamps.breakfast && !isWithinDeliveredEditWindow(slotTimestamps.breakfast).editable;
+                      const isExpiredSub = sub.status !== 'active' || (sub.endDate && todayIstStr > sub.endDate);
 
                       return (
                         <div key={sub.id} className="border border-border rounded-2xl p-5 bg-gray-50 hover:bg-gray-50/80 transition-all space-y-4">
@@ -1390,6 +1761,11 @@ export default function AdminPage() {
                                 <span className="font-bold text-xs bg-primary/10 text-primary px-2.5 py-0.5 rounded-full">
                                   {sub.planName}
                                 </span>
+                                {sub.validityDays && (
+                                  <span className="text-[10px] font-bold bg-gray-200 text-gray-800 px-2 py-0.5 rounded">
+                                    {sub.validityDays}d Validity
+                                  </span>
+                                )}
                                 {sub.isOffline ? (
                                   <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded border border-amber-200 uppercase">
                                     Offline / Cash
@@ -1400,9 +1776,16 @@ export default function AdminPage() {
                                   </span>
                                 )}
                                 <span className={`px-2 py-0.5 rounded text-xs font-bold ${
-                                  sub.status === 'active' ? 'bg-green-100 text-green-800 border border-green-200' : 'bg-gray-200 text-gray-700'
+                                  !isExpiredSub ? 'bg-green-100 text-green-800 border border-green-200' : 'bg-red-100 text-red-700 border border-red-200'
                                 }`}>
-                                  {sub.status}
+                                  {todayIstStr > (sub.endDate || '9999') && sub.status === 'active' ? 'expired' : sub.status}
+                                </span>
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                  monthSpecialEdits >= MAX_MONTHLY_SPECIAL_MEAL_EDITS
+                                    ? "bg-red-50 text-red-700 border-red-200"
+                                    : "bg-purple-50 text-purple-800 border-purple-200"
+                                }`}>
+                                  Shifts/Extra ({trackMonthKey}): {monthSpecialEdits}/{MAX_MONTHLY_SPECIAL_MEAL_EDITS}
                                 </span>
                               </div>
 
@@ -1445,11 +1828,11 @@ export default function AdminPage() {
                                 {` (🍱 Lunch: ${sub.lunchUsedMeals || 0} | 🍽️ Dinner: ${sub.dinnerUsedMeals || 0})`}
                               </p>
 
-                              {/* Separate Lunch & Dinner Daily Delivery Ticks + Multi-Meal Count Steppers */}
-                              {sub.status === 'active' && (
+                              {/* Separate Lunch & Dinner Daily Delivery Ticks + Multi-Meal Count Steppers + 2h Edit Lock */}
+                              {!isExpiredSub && (
                                 <div className="pt-2 space-y-2">
                                   <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                                    Daily Meal Tick &amp; Count for {trackingDate} (Supports Shifting &amp; Multiple Meals):
+                                    Daily Meal Tick &amp; Count for {trackingDate} (2h Edit Window • Max {MAX_MONTHLY_SPECIAL_MEAL_EDITS} Shifts/Extra per Month):
                                   </p>
                                   <div className="flex flex-wrap items-center gap-2.5">
                                     {/* BREAKFAST CONTROL (If included) */}
@@ -1459,26 +1842,26 @@ export default function AdminPage() {
                                       }`}>
                                         <button
                                           type="button"
-                                          disabled={updatingSlotKey === `${sub.id}:breakfast`}
+                                          disabled={Boolean(breakfastLocked) || updatingSlotKey === `${sub.id}:breakfast`}
                                           onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount > 0 ? 0 : 1)}
-                                          className="flex items-center gap-1.5 cursor-pointer"
+                                          className="flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                                         >
                                           <span className={`w-4 h-4 rounded border flex items-center justify-center ${breakfastCount > 0 ? "bg-orange-600 border-orange-600 text-white" : "border-gray-300 bg-white"}`}>
                                             {breakfastCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
                                           </span>
-                                          <span>🥐 B&apos;fast</span>
+                                          <span>🥐 B&apos;fast {breakfastLocked ? "🔒" : ""}</span>
                                         </button>
                                         <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
                                           <button
                                             type="button"
-                                            disabled={breakfastCount <= 0 || updatingSlotKey === `${sub.id}:breakfast`}
+                                            disabled={Boolean(breakfastLocked) || breakfastCount <= 0 || updatingSlotKey === `${sub.id}:breakfast`}
                                             onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount - 1)}
                                             className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                           >-</button>
                                           <span className="w-4 text-center">{breakfastCount}</span>
                                           <button
                                             type="button"
-                                            disabled={updatingSlotKey === `${sub.id}:breakfast`}
+                                            disabled={Boolean(breakfastLocked) || updatingSlotKey === `${sub.id}:breakfast`}
                                             onClick={() => handleSetMealSlotCount(sub, "breakfast", breakfastCount + 1)}
                                             className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                           >+</button>
@@ -1486,21 +1869,21 @@ export default function AdminPage() {
                                       </div>
                                     )}
 
-                                    {/* LUNCH CONTROL — ALWAYS SHOWN SO SHIFTED DINNER SUBSCRIBERS CAN ALSO BE TICKED */}
+                                    {/* LUNCH CONTROL */}
                                     <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
                                       lunchCount > 0 ? "bg-amber-100 border-amber-400 text-amber-950" : "bg-white border-border text-foreground"
                                     }`}>
                                       <button
                                         type="button"
-                                        disabled={updatingSlotKey === `${sub.id}:lunch`}
+                                        disabled={Boolean(lunchLocked) || updatingSlotKey === `${sub.id}:lunch`}
                                         onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount > 0 ? 0 : 1)}
-                                        className="flex items-center gap-1.5 cursor-pointer"
-                                        title={isDinnerOnlyPlan ? "Mark Lunch Delivered (Shifted from Dinner plan)" : "Toggle Lunch Delivered"}
+                                        className="flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                        title={lunchLocked ? "Locked (>2h since marked delivered)" : isDinnerOnlyPlan ? "Mark Lunch Delivered (Shifted)" : "Toggle Lunch Delivered"}
                                       >
                                         <span className={`w-4 h-4 rounded border flex items-center justify-center ${lunchCount > 0 ? "bg-amber-600 border-amber-600 text-white" : "border-gray-300 bg-white"}`}>
                                           {lunchCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
                                         </span>
-                                        <span>🍱 Lunch</span>
+                                        <span>🍱 Lunch {lunchLocked ? "🔒" : ""}</span>
                                         {isDinnerOnlyPlan && (
                                           <span className="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded uppercase">Shift</span>
                                         )}
@@ -1508,35 +1891,35 @@ export default function AdminPage() {
                                       <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
                                         <button
                                           type="button"
-                                          disabled={lunchCount <= 0 || updatingSlotKey === `${sub.id}:lunch`}
+                                          disabled={Boolean(lunchLocked) || lunchCount <= 0 || updatingSlotKey === `${sub.id}:lunch`}
                                           onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount - 1)}
                                           className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                         >-</button>
                                         <span className="w-4 text-center">{lunchCount}</span>
                                         <button
                                           type="button"
-                                          disabled={updatingSlotKey === `${sub.id}:lunch`}
+                                          disabled={Boolean(lunchLocked) || updatingSlotKey === `${sub.id}:lunch`}
                                           onClick={() => handleSetMealSlotCount(sub, "lunch", lunchCount + 1)}
                                           className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                         >+</button>
                                       </div>
                                     </div>
 
-                                    {/* DINNER CONTROL — ALWAYS SHOWN SO SHIFTED LUNCH SUBSCRIBERS & MULTI-DINNER ORDERS WORK */}
+                                    {/* DINNER CONTROL */}
                                     <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold ${
                                       dinnerCount > 0 ? "bg-indigo-100 border-indigo-400 text-indigo-950" : "bg-white border-border text-foreground"
                                     }`}>
                                       <button
                                         type="button"
-                                        disabled={updatingSlotKey === `${sub.id}:dinner`}
+                                        disabled={Boolean(dinnerLocked) || updatingSlotKey === `${sub.id}:dinner`}
                                         onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount > 0 ? 0 : 1)}
-                                        className="flex items-center gap-1.5 cursor-pointer"
-                                        title={isLunchOnlyPlan ? "Mark Dinner Delivered (Shifted from Lunch plan)" : "Toggle Dinner Delivered"}
+                                        className="flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                        title={dinnerLocked ? "Locked (>2h since marked delivered)" : isLunchOnlyPlan ? "Mark Dinner Delivered (Shifted)" : "Toggle Dinner Delivered"}
                                       >
                                         <span className={`w-4 h-4 rounded border flex items-center justify-center ${dinnerCount > 0 ? "bg-indigo-600 border-indigo-600 text-white" : "border-gray-300 bg-white"}`}>
                                           {dinnerCount > 0 && <Check className="w-3 h-3 stroke-[3]" />}
                                         </span>
-                                        <span>🍽️ Dinner</span>
+                                        <span>🍽️ Dinner {dinnerLocked ? "🔒" : ""}</span>
                                         {isLunchOnlyPlan && (
                                           <span className="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded uppercase">Shift</span>
                                         )}
@@ -1544,14 +1927,14 @@ export default function AdminPage() {
                                       <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-black/10">
                                         <button
                                           type="button"
-                                          disabled={dinnerCount <= 0 || updatingSlotKey === `${sub.id}:dinner`}
+                                          disabled={Boolean(dinnerLocked) || dinnerCount <= 0 || updatingSlotKey === `${sub.id}:dinner`}
                                           onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount - 1)}
                                           className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                         >-</button>
                                         <span className="w-4 text-center">{dinnerCount}</span>
                                         <button
                                           type="button"
-                                          disabled={updatingSlotKey === `${sub.id}:dinner`}
+                                          disabled={Boolean(dinnerLocked) || updatingSlotKey === `${sub.id}:dinner`}
                                           onClick={() => handleSetMealSlotCount(sub, "dinner", dinnerCount + 1)}
                                           className="w-5 h-5 rounded bg-white border border-border flex items-center justify-center hover:bg-gray-100 disabled:opacity-40"
                                         >+</button>
@@ -1562,7 +1945,15 @@ export default function AdminPage() {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-2 w-full lg:w-auto shrink-0">
+                            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setEditingSub({ ...sub })}
+                                className="flex-1 lg:flex-initial bg-white border border-primary/40 hover:bg-primary/5 text-primary text-xs font-bold px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" /> Edit Details
+                              </button>
+
                               <button
                                 onClick={() => {
                                   setActiveSubForDelivery(sub);
@@ -1576,7 +1967,7 @@ export default function AdminPage() {
                                   });
                                   setShowDeliveryModal(true);
                                 }}
-                                className="flex-1 lg:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                                className="flex-1 lg:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-xl shadow-xs flex items-center justify-center gap-1.5 transition-colors"
                               >
                                 <Utensils className="w-3.5 h-3.5" /> Log Custom
                               </button>
@@ -1967,57 +2358,20 @@ export default function AdminPage() {
               </div>
             )}
 
-            {/* ── SUBSCRIPTION TAB ── */}
+            {/* ── SUBSCRIPTION PLANS TAB ── */}
             {activeTab === "subscription" && (
-              <div className="bg-white rounded-2xl border border-border p-6 shadow-sm">
-                <div className="flex items-center justify-between mb-6">
-                  <h2 className="text-xl font-heading font-bold text-foreground">💳 Subscription Plans</h2>
-                  <button
-                    onClick={() => {
-                      const newPlan = { id: `plan-${Date.now()}`, name: "New Plan", price: 1000, duration: "Monthly", features: ["Feature 1"], recommended: false };
-                      setData((d: SiteData) => ({ ...d, subscriptionPlans: [...(d.subscriptionPlans || []), newPlan] }));
-                    }}
-                    className="flex items-center gap-2 bg-primary/10 text-primary px-4 py-2 rounded-lg text-sm font-subheading font-bold hover:bg-primary/20 transition-colors"
-                  >
-                    <Plus className="w-4 h-4" /> Add Plan
-                  </button>
-                </div>
-                <div className="space-y-4">
-                  {(data.subscriptionPlans || []).map((plan: any, idx: number) => (
-                    <div key={plan.id} className="border border-border rounded-xl p-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
-                        <Field label="Plan Name" value={plan.name} onChange={v => updateArr("subscriptionPlans", idx, "name", v, setData)} />
-                        <Field label="Price (₹)" value={String(plan.price)} type="number" onChange={v => updateArr("subscriptionPlans", idx, "price", Number(v), setData)} />
-                        <Field label="Duration (e.g. Monthly, 6 Meals)" value={plan.duration} onChange={v => updateArr("subscriptionPlans", idx, "duration", v, setData)} />
-                        <Field label="Savings Badge (optional, e.g. ₹200)" value={plan.savings || ""} onChange={v => updateArr("subscriptionPlans", idx, "savings", v, setData)} />
-                      </div>
-                      <div className="mb-3">
-                        <label className="block text-sm font-subheading font-medium text-foreground mb-2">Features (one per line)</label>
-                        <textarea
-                          className="w-full border border-border rounded-lg px-3 py-2 text-sm font-subheading focus:outline-none focus:ring-2 focus:ring-primary/30 resize-none"
-                          rows={4}
-                          value={(plan.features || []).join("\n")}
-                          onChange={e => updateArr("subscriptionPlans", idx, "features", e.target.value.split("\n"), setData)}
-                        />
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-subheading">Recommended (Best Value badge)</span>
-                          <button type='button' onClick={() => updateArr("subscriptionPlans", idx, "recommended", !plan.recommended, setData)}>
-                            {plan.recommended ? <ToggleRight className="w-7 h-7 text-primary" /> : <ToggleLeft className="w-7 h-7 text-muted-foreground" />}
-                          </button>
-                        </div>
-                        <button
-                          onClick={() => setData((d: SiteData) => ({ ...d, subscriptionPlans: d.subscriptionPlans.filter((_: any, i: number) => i !== idx) }))}
-                          className="flex items-center gap-1 text-red-500 text-xs font-subheading hover:underline"
-                        >
-                          <Trash2 className="w-3 h-3" /> Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <SubscriptionPlansTab data={data} setData={setData} />
+            )}
+
+            {/* ── EMAIL TEMPLATES & T&C TAB ── */}
+            {activeTab === "emailterms" && (
+              <EmailAndTermsTab
+                data={data}
+                setData={setData}
+                creds={creds}
+                users={users}
+                subs={customerSubs}
+              />
             )}
 
             {/* ── ORDER FORM TAB ── */}
@@ -2258,41 +2612,51 @@ export default function AdminPage() {
                   />
                 </div>
 
-                {/* BASE PLAN SELECTION (NEVER BREAKFAST ONLY) */}
+                {/* BASE PLAN SELECTION (INCL. BASIC 12 MEALS & DYNAMIC ADMIN PLANS) */}
                 <div className="space-y-2 bg-gray-50 p-4 rounded-2xl border border-border">
                   <label className="block text-xs font-bold text-foreground uppercase tracking-wider">
-                    Base Plan Selection *
+                    Select Subscription Plan *
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {[
-                      { id: "lunch", label: "Lunch Plan", meals: "26 Meals (56 Days)", price: "₹2,099" },
-                      { id: "dinner", label: "Dinner Plan", meals: "30 Meals (60 Days)", price: "₹2,500" },
-                      { id: "lunch_and_dinner", label: "Lunch and Dinner Plan", meals: "56 Meals (60 Days)", price: "₹4,399" },
-                      { id: "full", label: "Complete Plan", meals: "82 Meals (60 Days)", price: "₹5,999" },
-                    ].map((bp) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {getCanonicalPlans(data?.subscriptionPlans).map((bp: any) => (
                       <button
                         key={bp.id}
                         type="button"
                         onClick={() => {
-                          const isFull = bp.id === "full";
+                          const isFull = bp.basePlan === "full";
                           setOfflineForm({
                             ...offlineForm,
-                            basePlan: bp.id as any,
-                            hasBreakfastAddon: isFull ? false : offlineForm.hasBreakfastAddon,
+                            planId: bp.id,
+                            basePlan: (bp.basePlan || "custom") as any,
+                            hasBreakfastAddon: isFull || bp.allowBreakfastAddon === false ? false : offlineForm.hasBreakfastAddon,
                           });
                         }}
                         className={`p-3 rounded-xl text-left border-2 transition-all ${
-                          offlineForm.basePlan === bp.id
+                          (offlineForm.planId ? offlineForm.planId === bp.id : offlineForm.basePlan === bp.basePlan)
                             ? "border-primary bg-primary/5 shadow-xs"
                             : "border-border bg-white hover:bg-gray-100"
                         }`}
                       >
-                        <p className="font-bold text-xs text-foreground">{bp.label}</p>
-                        <p className="text-[10px] text-muted-foreground mt-0.5">{bp.meals}</p>
-                        <p className="text-xs font-black text-primary mt-1">{bp.price}</p>
+                        <p className="font-bold text-xs text-foreground">{bp.name}</p>
+                        <p className="text-[10px] text-muted-foreground mt-0.5">{bp.duration}</p>
+                        <p className="text-xs font-black text-primary mt-1">₹{bp.price}</p>
                       </button>
                     ))}
                   </div>
+
+                  {offlineForm.basePlan === "basic" && (
+                    <div className="pt-2 flex items-center gap-3 text-xs">
+                      <span className="font-bold text-foreground">Preferred Meal Slot:</span>
+                      <select
+                        value={offlineForm.mealSlot}
+                        onChange={(e) => setOfflineForm({ ...offlineForm, mealSlot: e.target.value as any })}
+                        className="border border-border rounded-lg px-2.5 py-1 bg-white font-bold"
+                      >
+                        <option value="lunch">🍱 Lunch (12:30–2:00 PM)</option>
+                        <option value="dinner">🍽️ Dinner (8:00–9:30 PM)</option>
+                      </select>
+                    </div>
+                  )}
 
                   {/* BREAKFAST ADD-ON OR INCLUDED NOTICE */}
                   <div className="pt-2 border-t border-border/80">
@@ -2771,6 +3135,228 @@ export default function AdminPage() {
                   >
                     {submittingDelivery ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                     <span>Save Delivery Log</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── ADMIN EDIT ORDER CUSTOMER / ADDRESS MODAL ── */}
+      <AnimatePresence>
+        {editingOrder && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 z-[105] flex items-center justify-center p-4"
+            onClick={(e) => e.target === e.currentTarget && setEditingOrder(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-border mb-4">
+                <h3 className="text-lg font-heading font-bold text-foreground">Edit Order Details ({editingOrder.orderNumber})</h3>
+                <button type="button" onClick={() => setEditingOrder(null)} className="p-1.5 rounded-full hover:bg-gray-100"><X className="w-4 h-4" /></button>
+              </div>
+              <form onSubmit={handleSaveOrderEdit} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold mb-1">Customer Name</label>
+                  <input type="text" required value={editingOrder.customerName || ""} onChange={e => setEditingOrder({ ...editingOrder, customerName: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Customer Email</label>
+                  <input type="email" value={editingOrder.customerEmail || ""} onChange={e => setEditingOrder({ ...editingOrder, customerEmail: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Phone</label>
+                  <input type="tel" required value={editingOrder.customerPhone || ""} onChange={e => setEditingOrder({ ...editingOrder, customerPhone: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-bold mb-1">Sector</label>
+                    <select value={editingOrder.sector || "106"} onChange={e => setEditingOrder({ ...editingOrder, sector: e.target.value })} className="w-full border border-border rounded-xl px-2.5 py-2 bg-white">
+                      {SECTOR_OPTIONS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Landmark</label>
+                    <input type="text" value={editingOrder.landmark || ""} onChange={e => setEditingOrder({ ...editingOrder, landmark: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Delivery Address</label>
+                  <input type="text" required value={editingOrder.address || ""} onChange={e => setEditingOrder({ ...editingOrder, address: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Notes</label>
+                  <input type="text" value={editingOrder.notes || ""} onChange={e => setEditingOrder({ ...editingOrder, notes: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setEditingOrder(null)} className="px-4 py-2 rounded-xl border border-border font-bold">Cancel</button>
+                  <button type="submit" disabled={savingOrderEdit} className="px-5 py-2 rounded-xl bg-primary text-white font-bold disabled:opacity-50">
+                    {savingOrderEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── ADMIN EDIT CUSTOMER ACCOUNT MODAL ── */}
+      <AnimatePresence>
+        {editingUser && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 z-[105] flex items-center justify-center p-4"
+            onClick={(e) => e.target === e.currentTarget && setEditingUser(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-border mb-4">
+                <h3 className="text-lg font-heading font-bold text-foreground">Edit Customer Profile</h3>
+                <button type="button" onClick={() => setEditingUser(null)} className="p-1.5 rounded-full hover:bg-gray-100"><X className="w-4 h-4" /></button>
+              </div>
+              <form onSubmit={handleSaveUserEdit} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-bold mb-1">Full Name *</label>
+                  <input type="text" required value={editingUser.name || ""} onChange={e => setEditingUser({ ...editingUser, name: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Email Address * (Fix wrong email safely)</label>
+                  <input type="email" required value={editingUser.email || ""} onChange={e => setEditingUser({ ...editingUser, email: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Phone Number</label>
+                  <input type="tel" value={editingUser.phone || ""} onChange={e => setEditingUser({ ...editingUser, phone: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-bold mb-1">Sector</label>
+                    <select value={editingUser.sector || "106"} onChange={e => setEditingUser({ ...editingUser, sector: e.target.value })} className="w-full border border-border rounded-xl px-2.5 py-2 bg-white">
+                      {SECTOR_OPTIONS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Landmark</label>
+                    <input type="text" value={editingUser.landmark || ""} onChange={e => setEditingUser({ ...editingUser, landmark: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Saved Address</label>
+                  <input type="text" value={editingUser.address || ""} onChange={e => setEditingUser({ ...editingUser, address: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 rounded-xl border border-border font-bold">Cancel</button>
+                  <button type="submit" disabled={savingUserEdit} className="px-5 py-2 rounded-xl bg-primary text-white font-bold disabled:opacity-50">
+                    {savingUserEdit ? "Saving..." : "Save Customer"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── ADMIN EDIT SUBSCRIBER & PLAN MODAL ── */}
+      <AnimatePresence>
+        {editingSub && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/60 z-[105] flex items-center justify-center p-4"
+            onClick={(e) => e.target === e.currentTarget && setEditingSub(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-border mb-4">
+                <h3 className="text-lg font-heading font-bold text-foreground">Edit Customer &amp; Subscription</h3>
+                <button type="button" onClick={() => setEditingSub(null)} className="p-1.5 rounded-full hover:bg-gray-100"><X className="w-4 h-4" /></button>
+              </div>
+              <form onSubmit={handleSaveSubEdit} className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Customer Name *</label>
+                    <input type="text" required value={editingSub.customerName || ""} onChange={e => setEditingSub({ ...editingSub, customerName: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Phone *</label>
+                    <input type="tel" value={editingSub.customerPhone || ""} onChange={e => setEditingSub({ ...editingSub, customerPhone: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Customer Email (Fix typo / wrong ID)</label>
+                  <input type="email" value={editingSub.customerEmail || ""} onChange={e => setEditingSub({ ...editingSub, customerEmail: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold mb-1">Sector</label>
+                    <select value={editingSub.sector || "106"} onChange={e => setEditingSub({ ...editingSub, sector: e.target.value })} className="w-full border border-border rounded-xl px-2.5 py-2 bg-white">
+                      {SECTOR_OPTIONS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Address</label>
+                    <input type="text" value={editingSub.address || ""} onChange={e => setEditingSub({ ...editingSub, address: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-border">
+                  <div>
+                    <label className="block font-bold mb-1">Plan Name</label>
+                    <input type="text" value={editingSub.planName || ""} onChange={e => setEditingSub({ ...editingSub, planName: e.target.value })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Price (₹)</label>
+                    <input type="number" value={editingSub.planPrice ?? 0} onChange={e => setEditingSub({ ...editingSub, planPrice: Number(e.target.value) })} className="w-full border border-border rounded-xl px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Status</label>
+                    <select value={editingSub.status || "active"} onChange={e => setEditingSub({ ...editingSub, status: e.target.value })} className="w-full border border-border rounded-xl px-2.5 py-2 bg-white font-bold">
+                      <option value="active">Active</option>
+                      <option value="paused">Paused</option>
+                      <option value="expired">Expired</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block font-bold mb-1">Start Date</label>
+                    <input type="date" value={editingSub.startDate || ""} onChange={e => setEditingSub({ ...editingSub, startDate: e.target.value })} className="w-full border border-border rounded-xl px-2 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">End Date</label>
+                    <input type="date" value={editingSub.endDate || ""} onChange={e => setEditingSub({ ...editingSub, endDate: e.target.value })} className="w-full border border-border rounded-xl px-2 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Total Meals</label>
+                    <input type="number" min={1} value={editingSub.totalMeals ?? 0} onChange={e => setEditingSub({ ...editingSub, totalMeals: Number(e.target.value) })} className="w-full border border-border rounded-xl px-2.5 py-2" />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Used Meals</label>
+                    <input type="number" min={0} value={editingSub.usedMeals ?? 0} onChange={e => setEditingSub({ ...editingSub, usedMeals: Number(e.target.value) })} className="w-full border border-border rounded-xl px-2.5 py-2" />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                  <button type="button" onClick={() => setEditingSub(null)} className="px-4 py-2 rounded-xl border border-border font-bold">Cancel</button>
+                  <button type="submit" disabled={savingSubEdit} className="px-5 py-2 rounded-xl bg-primary text-white font-bold disabled:opacity-50">
+                    {savingSubEdit ? "Saving..." : "Save Subscription"}
                   </button>
                 </div>
               </form>

@@ -1,20 +1,52 @@
 import { randomUUID } from 'crypto';
 import { redisGet, redisSet, redisLPush, redisLRange } from './redis';
+import { getIstDateStringToday } from './delivery-timing';
+import {
+  MAX_MONTHLY_SPECIAL_MEAL_EDITS,
+  isWithinDeliveredEditWindow,
+  resolvePlanEntitlements,
+} from './plans';
 import type { UserSubscription, SubscriptionDelivery, SubscriptionBalance } from './types';
 
 const SUB_PREFIX = 'subscription:';
 const DELIVERY_PREFIX = 'sub_delivery:';
 
+/**
+ * Ensures any subscription whose endDate (YYYY-MM-DD IST) has strictly passed
+ * is marked expired & invalid immediately (never premature 30-day expiry on 60-day plans).
+ */
+export async function syncSubscriptionValidity(
+  sub: UserSubscription,
+  todayIst?: string
+): Promise<UserSubscription> {
+  const today = todayIst || getIstDateStringToday();
+  if (sub.status === 'active' && sub.endDate && today > sub.endDate) {
+    const total = sub.totalMeals ?? 0;
+    const used = sub.usedMeals ?? 0;
+    const expiredMeals = Math.max(0, total - used);
+    const updated: UserSubscription = {
+      ...sub,
+      status: 'expired',
+      expiredMeals,
+    };
+    await redisSet(`${SUB_PREFIX}${sub.id}`, updated);
+    return updated;
+  }
+  return sub;
+}
+
 export async function getUserSubscriptions(userId: string): Promise<UserSubscription[]> {
-  const ids = await redisLRange<string>(`subscriptions:user:${userId}`, 0, 49);
+  const ids = await redisLRange<string>(`subscriptions:user:${userId}`, 0, 199);
   const subs = await Promise.all(ids.map((id) => redisGet<UserSubscription>(`${SUB_PREFIX}${id}`)));
-  return subs.filter(Boolean) as UserSubscription[];
+  const today = getIstDateStringToday();
+  const validSubs = subs.filter(Boolean) as UserSubscription[];
+  return Promise.all(validSubs.map((s) => syncSubscriptionValidity(s, today)));
 }
 
 export async function getActiveSubscription(userId: string): Promise<UserSubscription | null> {
   const subs = await getUserSubscriptions(userId);
-  const now = new Date().toISOString();
-  return subs.find((s) => s.status === 'active' && s.endDate >= now) ?? null;
+  const today = getIstDateStringToday();
+  return subs.find((s) => s.status === 'active' && s.endDate >= today) ?? null;
 }
 
 export async function createSubscription(data: Omit<UserSubscription, 'id' | 'createdAt'>): Promise<UserSubscription> {
@@ -36,16 +68,21 @@ export async function updateSubscription(id: string, updates: Partial<UserSubscr
 }
 
 export async function getAllSubscriptions(): Promise<UserSubscription[]> {
-  const ids = await redisLRange<string>('subscriptions:all', 0, 499);
+  const ids = await redisLRange<string>('subscriptions:all', 0, -1);
   const subs = await Promise.all(ids.map((id) => redisGet<UserSubscription>(`${SUB_PREFIX}${id}`)));
-  return subs.filter(Boolean) as UserSubscription[];
+  const today = getIstDateStringToday();
+  const validSubs = subs.filter(Boolean) as UserSubscription[];
+  return Promise.all(validSubs.map((s) => syncSubscriptionValidity(s, today)));
 }
 
 export function getRemainingDays(endDate: string): number {
-  const end = new Date(endDate);
-  const now = new Date();
-  const diff = end.getTime() - now.getTime();
-  return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
+  if (!endDate) return 0;
+  const todayStr = getIstDateStringToday();
+  if (todayStr > endDate) return 0;
+  const [ey, em, ed] = endDate.split('-').map(Number);
+  const [cy, cm, cd] = todayStr.split('-').map(Number);
+  const diff = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(cy, cm - 1, cd)) / 86400000);
+  return Math.max(1, diff + 1);
 }
 
 export function getRemainingMeals(sub: UserSubscription): number | null {
@@ -59,11 +96,14 @@ export function getRemainingMeals(sub: UserSubscription): number | null {
  * remainingMeals = totalMeals - usedMeals (skipped meals are NOT deducted)
  */
 export function getPlanDisplayName(sub: UserSubscription): string {
-  const isFull = sub.basePlan === 'full' || (sub.planName?.toLowerCase().includes('complete') && (sub.planPrice === 5999 || sub.totalMeals === 82));
-  if (isFull) return 'Complete Plan';
+  if (sub.planName) return sub.planName;
 
-  const isLunchAndDinner = sub.basePlan === 'lunch_and_dinner' || (sub.basePlan === 'complete' && !sub.hasBreakfastAddon) || sub.planName?.toLowerCase().includes('lunch and dinner');
-  const hasBreakfast = sub.hasBreakfastAddon || sub.planName?.toLowerCase().includes('breakfast');
+  const isFull = sub.basePlan === 'full' || (sub.planPrice === 5999 || sub.totalMeals === 82);
+  if (isFull) return 'Complete Plan';
+  if (sub.basePlan === 'basic' || sub.totalMeals === 12) return 'Basic Plan (12 Meals)';
+
+  const isLunchAndDinner = sub.basePlan === 'lunch_and_dinner' || sub.basePlan === 'complete';
+  const hasBreakfast = sub.hasBreakfastAddon;
 
   if (isLunchAndDinner) {
     return hasBreakfast ? 'Lunch and Dinner + Breakfast' : 'Lunch and Dinner Plan';
@@ -79,34 +119,43 @@ export function getPlanDisplayName(sub: UserSubscription): string {
     return hasBreakfast ? 'Lunch + Breakfast' : 'Lunch Plan';
   }
 
-  return sub.planName || 'Subscription Plan';
+  return 'Subscription Plan';
 }
 
 /**
  * Compute the subscription balance with strict category breakdowns.
  */
 export function getSubscriptionBalance(sub: UserSubscription): SubscriptionBalance {
-  const isFull = sub.basePlan === 'full' || (sub.planName?.toLowerCase().includes('complete') && (sub.planPrice === 5999 || sub.totalMeals === 82));
-  const isDinner = sub.mealType === 'dinner' || sub.basePlan === 'dinner';
-  const isLunch = sub.mealType === 'lunch' || sub.basePlan === 'lunch';
-  const isBoth = isFull || sub.mealType === 'both' || sub.basePlan === 'lunch_and_dinner' || sub.basePlan === 'complete' || (!isDinner && !isLunch);
-  const hasBreakfast = isFull || sub.hasBreakfastAddon || sub.planName?.toLowerCase().includes('breakfast') || false;
+  const ent = resolvePlanEntitlements({
+    id: sub.planId,
+    name: sub.planName,
+    price: sub.planPrice,
+    basePlan: sub.basePlan,
+    mealType: sub.mealType,
+    totalMeals: sub.totalMeals,
+    lunchMeals: sub.lunchTotalMeals,
+    dinnerMeals: sub.dinnerTotalMeals,
+    breakfastMeals: sub.breakfastTotalMeals,
+    validityDays: sub.validityDays,
+  });
 
-  const totalMeals = sub.totalMeals ?? (isDinner ? 30 : isBoth ? 56 : 26) + (hasBreakfast ? 26 : 0);
+  const isFull = ent.basePlan === 'full';
+  const isDinner = ent.mealType === 'dinner';
+  const isLunch = ent.mealType === 'lunch';
+  const isBoth = ent.mealType === 'both' || isFull;
+  const hasBreakfast = isFull || sub.hasBreakfastAddon || sub.planName?.toLowerCase().includes('breakfast') || (sub.breakfastTotalMeals ?? 0) > 0;
+
+  const totalMeals = sub.totalMeals ?? ent.totalMeals + (hasBreakfast && !isFull ? 26 : 0);
   const usedMeals = sub.usedMeals ?? 0;
   const skippedMeals = sub.skippedMeals ?? 0;
   const transferredMeals = sub.transferredMeals ?? 0;
   const expiredMeals = sub.expiredMeals ?? 0;
   const remainingMeals = Math.max(0, totalMeals - usedMeals);
 
-  const now = new Date();
-  const istString = now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
-  const ist = new Date(istString);
-  const endDate = new Date(sub.endDate);
-  const diffMs = endDate.getTime() - ist.getTime();
-  const daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
-  const istDateStr = ist.toLocaleDateString('en-CA');
-  const isValid = sub.status === 'active' && istDateStr <= sub.endDate;
+  const istDateStr = getIstDateStringToday();
+  const daysRemaining = getRemainingDays(sub.endDate);
+  // Valid for the ENTIRE validity period (e.g. full 60 days), invalid ONLY once status !== 'active' OR past endDate
+  const isValid = sub.status === 'active' && Boolean(sub.endDate) && istDateStr <= sub.endDate;
 
   const balance: SubscriptionBalance = {
     totalMeals,
@@ -122,7 +171,7 @@ export function getSubscriptionBalance(sub: UserSubscription): SubscriptionBalan
   };
 
   if (hasBreakfast) {
-    const bTotal = sub.breakfastTotalMeals ?? 26;
+    const bTotal = sub.breakfastTotalMeals ?? (ent.breakfastMeals || 26);
     const bUsed = sub.breakfastUsedMeals ?? 0;
     const bSkipped = sub.breakfastSkippedMeals ?? 0;
     const bTransferred = sub.breakfastTransferredMeals ?? 0;
@@ -136,7 +185,7 @@ export function getSubscriptionBalance(sub: UserSubscription): SubscriptionBalan
   }
 
   if (isLunch || isBoth) {
-    const lTotal = sub.lunchTotalMeals ?? 26;
+    const lTotal = sub.lunchTotalMeals ?? (isBoth ? (ent.lunchMeals || 26) : totalMeals);
     const rawLUsed = sub.lunchUsedMeals ?? (isLunch && !isBoth ? usedMeals : Math.floor(usedMeals / 2));
     const shiftedDinnerUsed = isLunch && !isBoth ? (sub.dinnerUsedMeals ?? 0) : 0;
     const effectiveLUsed = isLunch && !isBoth ? Math.max(rawLUsed + shiftedDinnerUsed, usedMeals - (sub.breakfastUsedMeals ?? 0)) : rawLUsed;
@@ -153,7 +202,7 @@ export function getSubscriptionBalance(sub: UserSubscription): SubscriptionBalan
   }
 
   if (isDinner || isBoth) {
-    const dTotal = sub.dinnerTotalMeals ?? 30;
+    const dTotal = sub.dinnerTotalMeals ?? (isBoth ? (ent.dinnerMeals || 30) : totalMeals);
     const rawDUsed = sub.dinnerUsedMeals ?? (isDinner && !isBoth ? usedMeals : Math.ceil(usedMeals / 2));
     const shiftedLunchUsed = isDinner && !isBoth ? (sub.lunchUsedMeals ?? 0) : 0;
     const effectiveDUsed = isDinner && !isBoth ? Math.max(rawDUsed + shiftedLunchUsed, usedMeals - (sub.breakfastUsedMeals ?? 0)) : rawDUsed;
@@ -275,18 +324,40 @@ export async function setDailyMealDeliveryCount(params: {
   count: number;
   notes?: string;
   notifyCustomer?: boolean;
-}): Promise<{ subscription: UserSubscription | null; delivery: SubscriptionDelivery | null; delta: number }> {
+}): Promise<{
+  subscription: UserSubscription | null;
+  delivery: SubscriptionDelivery | null;
+  delta: number;
+  error?: string;
+  statusCode?: number;
+  locked?: boolean;
+  limitReached?: boolean;
+}> {
   const { subscriptionId, userId, date, mealType, notes, notifyCustomer } = params;
   const targetCount = Math.max(0, Math.min(20, Math.floor(params.count)));
 
-  const sub = await redisGet<UserSubscription>(`${SUB_PREFIX}${subscriptionId}`);
-  if (!sub) return { subscription: null, delivery: null, delta: 0 };
+  const rawSub = await redisGet<UserSubscription>(`${SUB_PREFIX}${subscriptionId}`);
+  if (!rawSub) return { subscription: null, delivery: null, delta: 0 };
+
+  const sub = await syncSubscriptionValidity(rawSub);
+  const todayIst = getIstDateStringToday();
+  if (sub.status !== 'active' || (sub.endDate && todayIst > sub.endDate)) {
+    return {
+      subscription: sub,
+      delivery: null,
+      delta: 0,
+      error: `Subscription (${sub.planName}) has expired on ${sub.endDate} and is now invalid.`,
+      statusCode: 400,
+    };
+  }
 
   const { getMealForDate, createMealSchedule, updateMeal } = await import('./meals');
   const existingMeal = await getMealForDate(subscriptionId, mealType, date);
 
   const dailyMap = { ...(sub.dailyDeliveryMap || {}) };
   const daySlots = { ...(dailyMap[date] || {}) };
+  const dailyTimestamps = { ...(sub.dailyDeliveryTimestamps || {}) };
+  const dayTsSlots = { ...(dailyTimestamps[date] || {}) };
 
   let prevCount = daySlots[mealType];
   if (prevCount === undefined) {
@@ -299,16 +370,95 @@ export async function setDailyMealDeliveryCount(params: {
   }
 
   const delta = targetCount - prevCount;
+  if (delta === 0) {
+    return { subscription: sub, delivery: null, delta: 0 };
+  }
+
+  // Enforce 2-hour edit lock once a meal delivery has been marked
+  const recordedDeliveredAt = dayTsSlots[mealType] || (prevCount > 0 ? existingMeal?.updatedAt : undefined);
+  if (prevCount > 0 && recordedDeliveredAt) {
+    const win = isWithinDeliveredEditWindow(recordedDeliveredAt);
+    if (!win.editable) {
+      return {
+        subscription: sub,
+        delivery: null,
+        delta: 0,
+        error: `Locked: This ${mealType} delivery (${date}) was marked over 2 hours ago and can no longer be edited.`,
+        statusCode: 403,
+        locked: true,
+      };
+    }
+  }
+
+  // Enforce max 4 shifted / extra same-day meal adjustments per month
+  const ent = resolvePlanEntitlements({
+    id: sub.planId,
+    name: sub.planName,
+    price: sub.planPrice,
+    basePlan: sub.basePlan,
+    mealType: sub.mealType,
+    totalMeals: sub.totalMeals,
+    validityDays: sub.validityDays,
+  });
+  const isShiftedSlot =
+    (ent.mealType === 'lunch' && mealType === 'dinner') ||
+    (ent.mealType === 'dinner' && mealType === 'lunch');
+  const prevWasSpecial = prevCount > 0 && (isShiftedSlot || prevCount > 1);
+  const targetIsSpecial = targetCount > 0 && (isShiftedSlot || targetCount > 1);
+
+  const monthKey = date.slice(0, 7); // YYYY-MM
+  const monthlyEdits = { ...(sub.monthlySpecialEdits || {}) };
+  const currentMonthEdits = monthlyEdits[monthKey] ?? 0;
+  let specialDelta = 0;
+  if (!prevWasSpecial && targetIsSpecial) specialDelta = 1;
+  else if (prevWasSpecial && !targetIsSpecial) specialDelta = -1;
+
+  if (specialDelta > 0 && currentMonthEdits + specialDelta > MAX_MONTHLY_SPECIAL_MEAL_EDITS) {
+    return {
+      subscription: sub,
+      delivery: null,
+      delta: 0,
+      error: `Monthly limit reached (${MAX_MONTHLY_SPECIAL_MEAL_EDITS}/${MAX_MONTHLY_SPECIAL_MEAL_EDITS}): Meal shifting or multi-meal edits in one day are limited to 4 times per month.`,
+      statusCode: 400,
+      limitReached: true,
+    };
+  }
+
+  if (specialDelta !== 0) {
+    monthlyEdits[monthKey] = Math.max(0, currentMonthEdits + specialDelta);
+  }
+
+  // Prevent deducting beyond totalMeals when remaining is checked
+  const nextUsedMeals = Math.max(0, (sub.usedMeals ?? 0) + delta);
+  if (delta > 0 && sub.totalMeals && nextUsedMeals > sub.totalMeals) {
+    return {
+      subscription: sub,
+      delivery: null,
+      delta: 0,
+      error: `Cannot deliver more meals: Only ${Math.max(0, sub.totalMeals - (sub.usedMeals ?? 0))} meal(s) left in this subscription.`,
+      statusCode: 400,
+    };
+  }
+
   daySlots[mealType] = targetCount;
   dailyMap[date] = daySlots;
 
+  if (targetCount > 0 && prevCount === 0) {
+    dayTsSlots[mealType] = new Date().toISOString();
+  } else if (targetCount === 0) {
+    delete dayTsSlots[mealType];
+  }
+  dailyTimestamps[date] = dayTsSlots;
+
   const updatedSub: UserSubscription = {
     ...sub,
-    usedMeals: Math.max(0, (sub.usedMeals ?? 0) + delta),
+    usedMeals: nextUsedMeals,
     breakfastUsedMeals: mealType === 'breakfast' ? Math.max(0, (sub.breakfastUsedMeals ?? 0) + delta) : sub.breakfastUsedMeals,
     lunchUsedMeals: mealType === 'lunch' ? Math.max(0, (sub.lunchUsedMeals ?? 0) + delta) : sub.lunchUsedMeals,
     dinnerUsedMeals: mealType === 'dinner' ? Math.max(0, (sub.dinnerUsedMeals ?? 0) + delta) : sub.dinnerUsedMeals,
     dailyDeliveryMap: dailyMap,
+    dailyDeliveryTimestamps: dailyTimestamps,
+    monthlySpecialEdits: monthlyEdits,
   };
 
   await redisSet(`${SUB_PREFIX}${subscriptionId}`, updatedSub);

@@ -1,19 +1,26 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import QRCode from "react-qr-code";
-import { X, Minus, Plus, ShoppingBag, Trash2, MapPin, ChevronDown, CheckCircle, Clock, AlertTriangle, Navigation, RefreshCw } from "lucide-react";
+import { X, Minus, Plus, ShoppingBag, Trash2, MapPin, ChevronDown, CheckCircle, Clock, AlertTriangle, Navigation, RefreshCw, Edit2, BookmarkCheck } from "lucide-react";
 import { useCart } from "@/context/CartContext";
 import { useSiteData } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
-import { getDeliveryTimingState, validateOrderDeliveryTime, type TimingState } from "@/lib/delivery-timing";
+import {
+  getDeliveryTimingState,
+  getUpcomingOrderDates,
+  isAdvanceHalfDeliveryEligible,
+  validateScheduledOrderDelivery,
+  type TimingState,
+} from "@/lib/delivery-timing";
 import {
   SECTOR_OPTIONS,
   SECTOR_CHARGES,
   KITCHEN_ORIGIN,
   getDistanceKm,
   getDeliveryChargeByDistance,
+  suggestNearestSector,
 } from "@/lib/delivery-locations";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
@@ -21,7 +28,7 @@ import { useRouter } from "next/navigation";
 export function CartDrawer() {
   const { siteData } = useSiteData();
   const { cart, isCartOpen, setIsCartOpen, removeFromCart, updateQuantity, clearCart, totalPrice, totalItems } = useCart();
-  const { user } = useAuth();
+  const { user, checkSession } = useAuth();
   const router = useRouter();
   
   const [step, setStep] = useState<"cart" | "form">("cart");
@@ -32,25 +39,66 @@ export function CartDrawer() {
   
   // Real-time IST delivery timing state
   const [timingState, setTimingState] = useState<TimingState>(() => getDeliveryTimingState());
+  const upcomingDates = useMemo(() => getUpcomingOrderDates(4), [timingState.currentIstTime]);
 
   // Track active subscription for 10% discount
-  const [subscriptionDiscount, setSubscriptionDiscount] = useState<number>(0);
   const [hasSubscription, setHasSubscription] = useState(false);
 
   // Loyalty 5th meal reward state
   const [loyaltyAvailable, setLoyaltyAvailable] = useState(false);
   const [useLoyalty, setUseLoyalty] = useState(false);
 
+  // Swiggy/Zomato-style saved address selection / edit toggle
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [editingAddress, setEditingAddress] = useState<boolean>(false);
+  const [sectorManuallyPicked, setSectorManuallyPicked] = useState<boolean>(false);
+
   const [form, setForm] = useState({
-    name: user?.name || "", phone: user?.phone || "", sector: "106", address: "", floor: "", landmark: "",
-    deliveryType: "Office Gate", time: "Lunch (12:30 PM – 2:00 PM)", payment: "Cash on Delivery",
-    notes: "", customFields: {} as Record<string, string>
+    name: user?.name || "",
+    phone: user?.phone || "",
+    sector: user?.sector || "106",
+    address: user?.address || "",
+    floor: "",
+    landmark: user?.landmark || "",
+    deliveryType: user?.deliveryType || "Office Gate",
+    scheduledDate: upcomingDates[0]?.date || "",
+    scheduledSlot: "lunch" as "lunch" | "dinner",
+    time: "Lunch (12:30 PM – 2:00 PM)",
+    payment: "Cash on Delivery",
+    notes: "",
+    customFields: {} as Record<string, string>
   });
 
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [distance, setDistance] = useState<number | null>(null);
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
+    user?.location?.lat && user?.location?.lng ? { lat: user.location.lat, lng: user.location.lng } : null
+  );
+  const [distance, setDistance] = useState<number | null>(
+    user?.location?.lat && user?.location?.lng
+      ? getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, user.location.lat, user.location.lng)
+      : null
+  );
   const [locationError, setLocationError] = useState<string>("");
   const [isLocating, setIsLocating] = useState(false);
+
+  const applySavedAddress = useCallback((addr: any) => {
+    setSelectedAddressId(addr.id);
+    setForm(f => ({
+      ...f,
+      name: addr.name || user?.name || f.name,
+      phone: addr.phone || user?.phone || f.phone,
+      sector: addr.sector || f.sector || "106",
+      address: addr.address || "",
+      floor: addr.floor || "",
+      landmark: addr.landmark || "",
+      deliveryType: addr.deliveryType || f.deliveryType || "Office Gate",
+    }));
+    if (addr.lat && addr.lng) {
+      setCoords({ lat: addr.lat, lng: addr.lng });
+      setDistance(getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, addr.lat, addr.lng));
+      setLocationError("");
+    }
+    setEditingAddress(false);
+  }, [user]);
 
   const requestLocation = useCallback(() => {
     setLocationError("");
@@ -66,6 +114,10 @@ export function CartDrawer() {
         const dist = getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, lat, lng);
         setCoords({ lat, lng });
         setDistance(dist);
+        if (!sectorManuallyPicked) {
+          const nearest = suggestNearestSector(lat, lng);
+          setForm(f => ({ ...f, sector: nearest.value }));
+        }
         setLocationError("");
         setIsLocating(false);
       },
@@ -81,7 +133,45 @@ export function CartDrawer() {
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
     );
-  }, []);
+  }, [sectorManuallyPicked]);
+
+  // Prefill customer saved details automatically whenever user logs in or opens cart (like Swiggy/Zomato)
+  useEffect(() => {
+    if (!user) return;
+    const savedList = user.savedAddresses || [];
+    const defaultAddr = savedList.find(a => a.id === user.defaultAddressId) || savedList[0];
+    if (defaultAddr) {
+      setSelectedAddressId(defaultAddr.id);
+      setForm(f => ({
+        ...f,
+        name: f.name || defaultAddr.name || user.name || "",
+        phone: f.phone || defaultAddr.phone || user.phone || "",
+        sector: defaultAddr.sector || user.sector || f.sector || "106",
+        address: f.address || defaultAddr.address || user.address || "",
+        floor: f.floor || defaultAddr.floor || "",
+        landmark: f.landmark || defaultAddr.landmark || user.landmark || "",
+        deliveryType: defaultAddr.deliveryType || user.deliveryType || f.deliveryType,
+      }));
+      if (!coords && defaultAddr.lat && defaultAddr.lng) {
+        setCoords({ lat: defaultAddr.lat, lng: defaultAddr.lng });
+        setDistance(getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, defaultAddr.lat, defaultAddr.lng));
+      }
+    } else {
+      setForm(f => ({
+        ...f,
+        name: f.name || user.name || "",
+        phone: f.phone || user.phone || "",
+        sector: f.sector || user.sector || "106",
+        address: f.address || user.address || "",
+        landmark: f.landmark || user.landmark || "",
+        deliveryType: f.deliveryType || user.deliveryType || "Office Gate",
+      }));
+      if (!coords && user.location?.lat && user.location?.lng) {
+        setCoords({ lat: user.location.lat, lng: user.location.lng });
+        setDistance(getDistanceKm(KITCHEN_ORIGIN.lat, KITCHEN_ORIGIN.lng, user.location.lat, user.location.lng));
+      }
+    }
+  }, [user, isCartOpen]);
 
   // Live timer to update delivery time dynamically every 30 seconds
   useEffect(() => {
@@ -94,15 +184,24 @@ export function CartDrawer() {
     return () => clearInterval(interval);
   }, []);
 
-  // Update default delivery slot selection based on live availability
+  // Update default scheduled date & slot based on live availability
   useEffect(() => {
-    if (isCartOpen && timingState.defaultSlot) {
-      const currentValidation = validateOrderDeliveryTime(form.time);
-      if (!currentValidation.valid || !form.time) {
-        setForm(f => ({ ...f, time: timingState.defaultSlot!.orderValue }));
-      }
+    if (!isCartOpen) return;
+    const todayDate = upcomingDates[0]?.date;
+    const tomorrowDate = upcomingDates[1]?.date;
+    if (!form.scheduledDate && todayDate) {
+      const initDate = timingState.isAnyOrderingOpen ? todayDate : (tomorrowDate || todayDate);
+      const initSlot: "lunch" | "dinner" =
+        initDate === todayDate
+          ? (timingState.lunch.isAvailable ? "lunch" : "dinner")
+          : "lunch";
+      const timeLabel =
+        initDate === todayDate
+          ? (initSlot === "lunch" ? timingState.lunch.orderValue : timingState.dinner.orderValue)
+          : `${initSlot === "lunch" ? "Lunch (12:30 PM – 2:00 PM)" : "Dinner (8:00 PM – 9:30 PM)"} • ${initDate}`;
+      setForm(f => ({ ...f, scheduledDate: initDate, scheduledSlot: initSlot, time: timeLabel }));
     }
-  }, [isCartOpen, timingState]);
+  }, [isCartOpen, timingState, upcomingDates]);
 
   // Fetch subscription status & loyalty reward to show discount in cart
   useEffect(() => {
@@ -121,7 +220,7 @@ export function CartDrawer() {
         .then(data => {
           if (data.loyalty && data.loyalty.rewardAvailable && !data.loyalty.rewardRedeemed) {
             setLoyaltyAvailable(true);
-            setUseLoyalty(true); // default to using reward if available
+            setUseLoyalty(true);
           } else {
             setLoyaltyAvailable(false);
             setUseLoyalty(false);
@@ -160,7 +259,16 @@ export function CartDrawer() {
     discountMsg = "🎉 Wow! You get 50% off on delivery!";
   }
 
-  const finalDeliveryCharge = useLoyalty ? 0 : Math.floor(deliveryBase * (1 - discountRatio));
+  const preAdvanceDelivery = useLoyalty ? 0 : Math.floor(deliveryBase * (1 - discountRatio));
+  const advanceCheck = isAdvanceHalfDeliveryEligible(form.scheduledDate, form.scheduledSlot);
+  const finalDeliveryCharge =
+    advanceCheck.eligible && preAdvanceDelivery > 0
+      ? Math.round(preAdvanceDelivery / 2)
+      : preAdvanceDelivery;
+
+  if (advanceCheck.eligible && preAdvanceDelivery > 0 && !discountMsg) {
+    discountMsg = "⏰ Advance Order (12h+ early): 50% OFF Delivery Charges!";
+  }
   
   // Calculate subscription discount dynamically
   const calcSubDiscount = hasSubscription ? Math.floor(totalPrice * 0.1) : 0;
@@ -231,6 +339,9 @@ export function CartDrawer() {
           landmark: form.landmark,
           deliveryType: form.deliveryType,
           deliveryTime: form.time,
+          scheduledDate: form.scheduledDate,
+          scheduledSlot: form.scheduledSlot,
+          advanceHalfDeliveryApplied: advanceCheck.eligible && preAdvanceDelivery > 0,
           paymentMethod: form.payment,
           notes: form.notes,
           useLoyaltyReward: useLoyalty,
@@ -250,6 +361,7 @@ export function CartDrawer() {
         window.open(data.whatsappUrl, "_blank", "noopener,noreferrer");
       }
 
+      checkSession().catch(() => {});
       clearCart();
       setIsCartOpen(false);
       setStep("cart");
@@ -363,22 +475,22 @@ export function CartDrawer() {
                     {/* Delivery Timing Indicator */}
                     {!timingState.isAnyOrderingOpen ? (
                       <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 mb-4 text-xs flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                         <div>
-                          <p className="font-bold">Ordering Closed for Today</p>
-                          <p className="text-[11px] text-amber-800 mt-0.5">Lunch orders are accepted until 2:00 PM, Dinner orders until 9:30 PM.</p>
+                          <p className="font-bold">Same-Day Closed • Schedule for Tomorrow!</p>
+                          <p className="text-[11px] text-amber-800 mt-0.5">Order 12+ hrs early for Tomorrow&apos;s Lunch/Dinner &amp; get <strong>50% OFF delivery</strong>!</p>
                         </div>
                       </div>
                     ) : (
-                      <div className="bg-primary/5 border border-primary/20 text-foreground rounded-xl p-3 mb-4 text-xs flex items-center justify-between">
+                      <div className="bg-primary/5 border border-primary/20 text-foreground rounded-xl p-3 mb-4 text-xs flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <Clock className="w-4 h-4 text-primary" />
+                          <Clock className="w-4 h-4 text-primary shrink-0" />
                           <span className="font-bold text-xs">
                             {timingState.lunch.isAvailable ? "☀️ Lunch Open" : "🌙 Dinner Open"}
                           </span>
                         </div>
-                        <span className="text-primary font-bold text-[11px]">
-                          Delivery: {timingState.lunch.isAvailable ? timingState.lunch.expectedDelivery : timingState.dinner.expectedDelivery}
+                        <span className="text-primary font-bold text-[11px] text-right">
+                          {timingState.lunch.isAvailable ? timingState.lunch.expectedDelivery : timingState.dinner.expectedDelivery}
                         </span>
                       </div>
                     )}
@@ -394,17 +506,17 @@ export function CartDrawer() {
                     ) : (
                       <button
                         onClick={() => setStep("form")}
-                        disabled={totalPrice < 79 || !timingState.isAnyOrderingOpen}
+                        disabled={totalPrice < 79}
                         className={`w-full font-bold py-4 rounded-xl text-lg transition-all ${
-                          totalPrice < 79 || !timingState.isAnyOrderingOpen
+                          totalPrice < 79
                             ? "bg-muted text-muted-foreground cursor-not-allowed border border-border" 
                             : "bg-primary text-white shadow-lg hover:bg-primary/90 active:scale-95"
                         }`}
                       >
-                        {!timingState.isAnyOrderingOpen
-                          ? "Ordering Closed for Today"
-                          : totalPrice < 79 
-                            ? "Minimum Order: ₹79" 
+                        {totalPrice < 79 
+                          ? "Minimum Order: ₹79" 
+                          : !timingState.isAnyOrderingOpen
+                            ? "Schedule Advance Order →"
                             : "Proceed to Checkout →"}
                       </button>
                     )}
@@ -450,12 +562,22 @@ export function CartDrawer() {
                         animate={{ opacity: 1, y: 0 }}
                         className="font-bold"
                       >
-                        {discountRatio > 0 && (
+                        {(discountRatio > 0 || advanceCheck.eligible) && preAdvanceDelivery !== deliveryBase && (
                           <span className="line-through text-muted-foreground mr-1 text-xs">₹{deliveryBase}</span>
+                        )}
+                        {advanceCheck.eligible && finalDeliveryCharge > 0 && finalDeliveryCharge < preAdvanceDelivery && (
+                          <span className="line-through text-muted-foreground mr-1 text-xs">₹{preAdvanceDelivery}</span>
                         )}
                         ₹{finalDeliveryCharge}
                       </motion.span>
                     </div>
+
+                    {advanceCheck.eligible && (
+                      <div className="mx-4 mb-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg px-2.5 py-1.5 text-[11px] font-bold flex items-center justify-between">
+                        <span>⏰ 12h+ Advance Order Bonus</span>
+                        <span>50% OFF Delivery!</span>
+                      </div>
+                    )}
 
                     {/* Subscription Discount */}
                     {hasSubscription && (
@@ -541,60 +663,118 @@ export function CartDrawer() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 pt-2">
-                    {[
-                      { label: "Your Name *", key: "name", type: "text", placeholder: "e.g. Rahul" },
-                      { label: "Phone *", key: "phone", type: "tel", placeholder: "e.g. 9876543210" },
-                    ].map(({ label, key, type, placeholder }) => (
-                      <div key={key}>
-                        <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">{label}</label>
-                        <input
-                          type={type}
-                          placeholder={placeholder}
-                          value={form[key as keyof typeof form] as string}
-                          onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                          className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
-                        />
+                  {/* Swiggy/Zomato Saved Address Bar */}
+                  {user && Array.isArray(user.savedAddresses) && user.savedAddresses.length > 0 && (
+                    <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                          <BookmarkCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>Saved Delivery Addresses</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAddress(!editingAddress)}
+                          className="text-[11px] font-bold text-primary hover:underline flex items-center gap-1"
+                        >
+                          <Edit2 className="w-3 h-3" /> {editingAddress ? "Use Saved Card" : "Edit Details"}
+                        </button>
                       </div>
-                    ))}
-                  </div>
+                      <div className="flex gap-1.5 overflow-x-auto pb-1">
+                        {user.savedAddresses.map((addr: any) => (
+                          <button
+                            key={addr.id}
+                            type="button"
+                            onClick={() => applySavedAddress(addr)}
+                            className={`px-2.5 py-1.5 rounded-lg text-left text-[11px] border shrink-0 transition-all ${
+                              selectedAddressId === addr.id
+                                ? "bg-white border-emerald-600 text-emerald-950 font-bold shadow-xs"
+                                : "bg-white/70 border-border text-muted-foreground hover:bg-white"
+                            }`}
+                          >
+                            <span className="block font-bold">{addr.label || "Saved"} • Sec {addr.sector}</span>
+                            <span className="block text-[10px] truncate max-w-[140px]">{addr.address}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
-                  <div className="grid grid-cols-2 gap-3">
-                    {/* Sector Dropdown */}
-                    <div>
-                      <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Sector (5 km Radius) *</label>
-                      <div className="relative">
-                        <select
-                          value={form.sector}
-                          onChange={(e) => setForm({ ...form, sector: e.target.value })}
-                          className="w-full appearance-none border border-border rounded-lg pl-3 pr-8 py-2 text-sm focus:outline-none focus:border-primary font-subheading bg-white transition-colors"
+                  {/* Collapsed Saved Contact/Address Summary OR Full Form */}
+                  {form.address && form.phone && form.name && !editingAddress && Array.isArray(user?.savedAddresses) && user.savedAddresses.length > 0 ? (
+                    <div className="bg-white border border-border rounded-xl p-3 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-foreground">{form.name} • {form.phone}</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAddress(true)}
+                          className="text-primary font-bold hover:underline text-[11px]"
                         >
-                          {SECTOR_OPTIONS.map(s => (
-                            <option key={s.value} value={s.value}>
-                              {s.label} — ₹{s.charge}/item
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                          Change
+                        </button>
                       </div>
+                      <p className="text-muted-foreground">
+                        {form.address}{form.floor ? `, ${form.floor}` : ""}, Sector {form.sector} ({form.deliveryType})
+                      </p>
+                      {form.landmark && <p className="text-[11px] text-muted-foreground">Landmark: {form.landmark}</p>}
                     </div>
-                    {/* Deliver To */}
-                    <div>
-                      <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Deliver To</label>
-                      <div className="relative">
-                        <select
-                          value={form.deliveryType}
-                          onChange={(e) => setForm({ ...form, deliveryType: e.target.value })}
-                          className="w-full appearance-none border border-border rounded-lg pl-3 pr-8 py-2 text-sm focus:outline-none focus:border-primary font-subheading bg-white transition-colors"
-                        >
-                          <option value="Office Gate">Office Gate</option>
-                          <option value="Main Gate of House">Main Gate of House</option>
-                          <option value="Doorstep (+₹10/item)">Doorstep (+₹10/item)</option>
-                        </select>
-                        <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        {[
+                          { label: "Your Name *", key: "name", type: "text", placeholder: "e.g. Rahul" },
+                          { label: "Phone *", key: "phone", type: "tel", placeholder: "e.g. 9876543210" },
+                        ].map(({ label, key, type, placeholder }) => (
+                          <div key={key}>
+                            <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">{label}</label>
+                            <input
+                              type={type}
+                              placeholder={placeholder}
+                              value={form[key as keyof typeof form] as string}
+                              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                              className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
+                            />
+                          </div>
+                        ))}
                       </div>
-                    </div>
-                  </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        {/* Sector Dropdown */}
+                        <div>
+                          <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Sector (5 km Radius) *</label>
+                          <div className="relative">
+                            <select
+                              value={form.sector}
+                              onChange={(e) => { setSectorManuallyPicked(true); setForm({ ...form, sector: e.target.value }); }}
+                              className="w-full appearance-none border border-border rounded-lg pl-3 pr-8 py-2 text-sm focus:outline-none focus:border-primary font-subheading bg-white transition-colors"
+                            >
+                              {SECTOR_OPTIONS.map(s => (
+                                <option key={s.value} value={s.value}>
+                                  {s.label} — ₹{s.charge}/item
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                          </div>
+                        </div>
+                        {/* Deliver To */}
+                        <div>
+                          <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Deliver To</label>
+                          <div className="relative">
+                            <select
+                              value={form.deliveryType}
+                              onChange={(e) => setForm({ ...form, deliveryType: e.target.value })}
+                              className="w-full appearance-none border border-border rounded-lg pl-3 pr-8 py-2 text-sm focus:outline-none focus:border-primary font-subheading bg-white transition-colors"
+                            >
+                              <option value="Office Gate">Office Gate</option>
+                              <option value="Main Gate of House">Main Gate of House</option>
+                              <option value="Doorstep (+₹10/item)">Doorstep (+₹10/item)</option>
+                            </select>
+                            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
 
                   {/* Mandatory Live GPS Location Verification */}
                   <div className={`rounded-xl p-3 border text-xs ${
@@ -642,93 +822,133 @@ export function CartDrawer() {
                     </div>
                   </div>
 
-                  <AnimatePresence>
-                    {form.deliveryType === "Doorstep (+₹10/item)" && (
-                      <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: "auto" }}
-                        exit={{ opacity: 0, height: 0 }}
-                        className="overflow-hidden"
-                      >
-                        <div className="pt-1">
-                          <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 flex items-center gap-1.5">
-                            <MapPin className="w-3 h-3 text-primary" /> Floor & Tower / Flat No. *
-                          </label>
-                          <input
-                            type="text"
-                            placeholder="E.g., 3rd Floor, Flat 302"
-                            value={form.floor}
-                            onChange={(e) => setForm({ ...form, floor: e.target.value })}
-                            className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
-                          />
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                  {/* Building & Landmark fields (hidden if collapsed saved address card is active) */}
+                  {(editingAddress || !form.address || !form.phone || !form.name || !user?.savedAddresses?.length) && (
+                    <>
+                      <AnimatePresence>
+                        {form.deliveryType === "Doorstep (+₹10/item)" && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: "auto" }}
+                            exit={{ opacity: 0, height: 0 }}
+                            className="overflow-hidden"
+                          >
+                            <div className="pt-1">
+                              <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 flex items-center gap-1.5">
+                                <MapPin className="w-3 h-3 text-primary" /> Floor &amp; Tower / Flat No. *
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="E.g., 3rd Floor, Flat 302"
+                                value={form.floor}
+                                onChange={(e) => setForm({ ...form, floor: e.target.value })}
+                                className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
+                              />
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
 
-                  <div>
-                    <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Building / Society Name *</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. ATS Village"
-                      value={form.address}
-                      onChange={(e) => setForm({ ...form, address: e.target.value })}
-                      className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
-                    />
-                  </div>
-                  
-                  <div>
-                    <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Landmark</label>
-                    <input
-                      type="text"
-                      placeholder="Near school, park, etc."
-                      value={form.landmark}
-                      onChange={(e) => setForm({ ...form, landmark: e.target.value })}
-                      className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
-                    />
-                  </div>
+                      <div>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Building / Society Name *</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. ATS Village"
+                          value={form.address}
+                          onChange={(e) => setForm({ ...form, address: e.target.value })}
+                          className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
+                        />
+                      </div>
+                      
+                      <div>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wide mb-1 block">Landmark</label>
+                        <input
+                          type="text"
+                          placeholder="Near school, park, etc."
+                          value={form.landmark}
+                          onChange={(e) => setForm({ ...form, landmark: e.target.value })}
+                          className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary transition-colors font-subheading bg-white"
+                        />
+                      </div>
+                    </>
+                  )}
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
+                  {/* Delivery Date & Slot Picker (supports Advance 12h+ Half Delivery Charge) */}
+                  <div className="space-y-2 bg-gray-50 p-3 rounded-xl border border-border">
+                    <div className="flex items-center justify-between">
                       <label className="text-xs font-bold text-foreground uppercase tracking-wide flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-primary" /> Delivery Time *
+                        <Clock className="w-3.5 h-3.5 text-primary" /> Delivery Schedule *
                       </label>
-                      <span className="text-[10px] text-muted-foreground font-subheading">Current: {timingState.currentIstTime}</span>
+                      <span className="text-[10px] text-muted-foreground font-subheading">Now: {timingState.currentIstTime}</span>
                     </div>
-                    
-                    <div className="relative">
+
+                    <div className="grid grid-cols-2 gap-2">
                       <select
-                        value={form.time}
-                        onChange={(e) => setForm({ ...form, time: e.target.value })}
-                        className="w-full border border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary font-subheading bg-white appearance-none"
+                        value={form.scheduledDate}
+                        onChange={(e) => {
+                          const newDate = e.target.value;
+                          const isToday = newDate === upcomingDates[0]?.date;
+                          const slotLabel = form.scheduledSlot === "lunch"
+                            ? (isToday ? timingState.lunch.orderValue : `Lunch (12:30 PM – 2:00 PM) • ${newDate}`)
+                            : (isToday ? timingState.dinner.orderValue : `Dinner (8:00 PM – 9:30 PM) • ${newDate}`);
+                          setForm({ ...form, scheduledDate: newDate, time: slotLabel });
+                        }}
+                        className="w-full border border-border rounded-lg px-2.5 py-2 text-xs font-bold bg-white"
                       >
-                        <option value={timingState.lunch.orderValue} disabled={!timingState.lunch.isAvailable}>
-                          ☀️ Lunch ({timingState.lunch.isAvailable ? timingState.lunch.expectedDelivery : "Closed at 2:00 PM"})
+                        {upcomingDates.map(d => (
+                          <option key={d.date} value={d.date}>{d.label}</option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={form.scheduledSlot}
+                        onChange={(e) => {
+                          const newSlot = e.target.value as "lunch" | "dinner";
+                          const isToday = form.scheduledDate === upcomingDates[0]?.date;
+                          const slotLabel = newSlot === "lunch"
+                            ? (isToday ? timingState.lunch.orderValue : `Lunch (12:30 PM – 2:00 PM) • ${form.scheduledDate}`)
+                            : (isToday ? timingState.dinner.orderValue : `Dinner (8:00 PM – 9:30 PM) • ${form.scheduledDate}`);
+                          setForm({ ...form, scheduledSlot: newSlot, time: slotLabel });
+                        }}
+                        className="w-full border border-border rounded-lg px-2.5 py-2 text-xs font-bold bg-white"
+                      >
+                        <option
+                          value="lunch"
+                          disabled={form.scheduledDate === upcomingDates[0]?.date && !timingState.lunch.isAvailable}
+                        >
+                          ☀️ Lunch ({form.scheduledDate === upcomingDates[0]?.date && !timingState.lunch.isAvailable ? "Closed" : "12:30–2 PM"})
                         </option>
-                        <option value={timingState.dinner.orderValue} disabled={!timingState.dinner.isAvailable}>
-                          🌙 Dinner ({timingState.dinner.isAvailable ? timingState.dinner.expectedDelivery : "Closed at 9:30 PM"})
+                        <option
+                          value="dinner"
+                          disabled={form.scheduledDate === upcomingDates[0]?.date && !timingState.dinner.isAvailable}
+                        >
+                          🌙 Dinner ({form.scheduledDate === upcomingDates[0]?.date && !timingState.dinner.isAvailable ? "Closed" : "8–9:30 PM"})
                         </option>
                       </select>
-                      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                     </div>
 
-                    {/* Dynamic Availability / Warning Notice */}
                     {(() => {
-                      const validation = validateOrderDeliveryTime(form.time);
+                      const validation = validateScheduledOrderDelivery(form.time, form.scheduledDate, form.scheduledSlot);
                       if (!validation.valid) {
                         return (
-                          <div className="mt-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 text-xs flex items-center gap-2">
-                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span className="font-bold">{validation.reason}</span>
+                          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-2 text-[11px] flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span className="font-bold">{validation.reason} Select Tomorrow for 50% OFF delivery!</span>
                           </div>
                         );
                       }
-                      const isLunchSelected = form.time.toLowerCase().includes("lunch");
-                      const expectedDel = isLunchSelected ? timingState.lunch.expectedDelivery : timingState.dinner.expectedDelivery;
+                      if (advanceCheck.eligible) {
+                        return (
+                          <div className="text-[11px] text-emerald-900 font-bold bg-emerald-100 px-2.5 py-1.5 rounded-lg border border-emerald-300 flex items-center gap-1.5">
+                            <span>⏰ Ordered {advanceCheck.hoursInAdvance}h in advance — 50% OFF Delivery Charge applied!</span>
+                          </div>
+                        );
+                      }
                       return (
-                        <div className="mt-2 text-[11px] text-emerald-800 font-bold bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center gap-1.5">
-                          <span>⚡ Expected Delivery:</span>
-                          <span className="text-emerald-950 font-black">{expectedDel}</span>
+                        <div className="text-[11px] text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                          ⚡ Expected: {form.scheduledDate === upcomingDates[0]?.date
+                            ? (form.scheduledSlot === "lunch" ? timingState.lunch.expectedDelivery : timingState.dinner.expectedDelivery)
+                            : `${form.scheduledSlot === "lunch" ? "12:30 PM – 2:00 PM" : "8:00 PM – 9:30 PM"} on ${form.scheduledDate}`}
                         </div>
                       );
                     })()}
@@ -849,8 +1069,8 @@ export function CartDrawer() {
                     </div>
                   )}
                   {(() => {
-                    const validation = validateOrderDeliveryTime(form.time);
-                    const isTimeAllowed = validation.valid && timingState.isAnyOrderingOpen;
+                    const validation = validateScheduledOrderDelivery(form.time, form.scheduledDate, form.scheduledSlot);
+                    const isTimeAllowed = validation.valid;
 
                     return (
                       <button
@@ -868,7 +1088,7 @@ export function CartDrawer() {
                         ) : !isTimeAllowed ? (
                           <span className="flex items-center gap-2 text-base">
                             <AlertTriangle className="w-5 h-5" />
-                            {validation.reason ? "Selected Slot Closed" : "Ordering Closed"}
+                            Selected Slot Closed (Pick Tomorrow)
                           </span>
                         ) : (
                           <span className="flex items-center gap-2">

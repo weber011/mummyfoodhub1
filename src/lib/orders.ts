@@ -64,7 +64,7 @@ export async function getOrderByNumber(orderNumber: string): Promise<Order | nul
 }
 
 export async function getOrdersByUser(userId: string): Promise<Order[]> {
-  const ids = await redisLRange<string>(`orders:user:${userId}`, 0, 99);
+  const ids = await redisLRange<string>(`orders:user:${userId}`, 0, 499);
   const orders = await Promise.all(ids.map((id) => getOrderById(id)));
   return (orders.filter(Boolean) as Order[]).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -72,7 +72,7 @@ export async function getOrdersByUser(userId: string): Promise<Order[]> {
 }
 
 export async function getAllOrders(): Promise<Order[]> {
-  const ids = await redisLRange<string>('orders:all', 0, 499);
+  const ids = await redisLRange<string>('orders:all', 0, -1);
   const orders = await Promise.all(ids.map((id) => getOrderById(id)));
   return (orders.filter(Boolean) as Order[]).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

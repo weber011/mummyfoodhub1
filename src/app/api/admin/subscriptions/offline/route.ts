@@ -3,7 +3,10 @@ import { createSubscription } from '@/lib/subscriptions';
 import { sendSubscriptionActivatedFullEmail } from '@/lib/email';
 import { generateDailyMeals } from '@/lib/meals';
 import { getIstDateString, getAdminSettings } from '@/lib/settings';
+import { addDaysToIstDate } from '@/lib/delivery-timing';
 import { getUserByEmail, createUser } from '@/lib/auth';
+import { getCanonicalPlans, resolvePlanEntitlements } from '@/lib/plans';
+import { redisGet } from '@/lib/redis';
 import type { BasePlanType } from '@/lib/types';
 
 const ADMIN_USER = 'mummyfoodhubnoida';
@@ -58,44 +61,95 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing required fields: Name, Phone, Base Plan, Start Date, Address are required.' }, { status: 400 });
     }
 
+    const siteData = await redisGet<any>('siteData');
+    const canonicalPlans = getCanonicalPlans(siteData?.subscriptionPlans);
+    const customPlan = body.planId ? canonicalPlans.find((p) => p.id === body.planId) : undefined;
+
     const bPlan: BasePlanType =
+      customPlan?.basePlan ? customPlan.basePlan :
+      basePlan === 'basic' ? 'basic' :
       basePlan === 'full' ? 'full' :
       basePlan === 'lunch_and_dinner' || basePlan === 'complete' ? 'lunch_and_dinner' :
-      basePlan === 'dinner' ? 'dinner' : 'lunch';
+      basePlan === 'dinner' ? 'dinner' :
+      basePlan === 'custom' ? 'custom' : 'lunch';
 
+    const resolvedCustom = customPlan ? resolvePlanEntitlements(customPlan) : null;
     const isFull = bPlan === 'full';
+    const isBasic = bPlan === 'basic';
     const isLunchAndDinner = bPlan === 'lunch_and_dinner';
     const isDinner = bPlan === 'dinner';
-    const isLunch = bPlan === 'lunch';
-    const breakfast = isFull || Boolean(hasBreakfastAddon);
+    const breakfast = isFull || (!isBasic && Boolean(hasBreakfastAddon));
 
     // Calculate entitlements & validity
-    let lunchMeals = isLunch || isLunchAndDinner || isFull ? 26 : 0;
-    let dinnerMeals = isDinner || isLunchAndDinner || isFull ? 30 : 0;
-    let breakfastMeals = breakfast ? 26 : 0;
-    let totalMeals = lunchMeals + dinnerMeals + breakfastMeals;
+    let lunchMeals = resolvedCustom
+      ? resolvedCustom.lunchMeals
+      : isFull || isLunchAndDinner
+        ? 26
+        : isBasic
+          ? (body.mealSlot === 'dinner' ? 0 : 12)
+          : isDinner
+            ? 0
+            : 26;
+    let dinnerMeals = resolvedCustom
+      ? resolvedCustom.dinnerMeals
+      : isFull || isLunchAndDinner
+        ? 30
+        : isBasic
+          ? (body.mealSlot === 'dinner' ? 12 : 0)
+          : isDinner
+            ? 30
+            : 0;
+    let breakfastMeals = resolvedCustom
+      ? (resolvedCustom.breakfastMeals || (breakfast ? 26 : 0))
+      : breakfast
+        ? 26
+        : 0;
+    let totalMeals = resolvedCustom
+      ? resolvedCustom.totalMeals + (breakfast && !resolvedCustom.breakfastMeals ? 26 : 0)
+      : lunchMeals + dinnerMeals + breakfastMeals;
 
-    // Validity: Lunch 56 days, Dinner 60 days, Lunch and Dinner 60 days, Complete 60 days
-    const validityDays = isDinner || isLunchAndDinner || isFull ? 60 : 56;
-    const start = new Date(startDate);
-    const end = new Date(start.getTime() + validityDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const validityDays = resolvedCustom
+      ? resolvedCustom.validityDays
+      : isDinner || isLunchAndDinner || isFull
+        ? 60
+        : isBasic
+          ? 20
+          : 56;
+    const end = addDaysToIstDate(startDate, validityDays - 1);
 
-    // Canonical Plan Name & Pricing
-    let planName = isFull
-      ? 'Complete Plan'
-      : isLunchAndDinner
-        ? (breakfast ? 'Lunch and Dinner + Breakfast' : 'Lunch and Dinner Plan')
-        : isDinner
-          ? (breakfast ? 'Dinner + Breakfast' : 'Dinner Plan')
-          : (breakfast ? 'Lunch + Breakfast' : 'Lunch Plan');
+    const planName = customPlan
+      ? `${customPlan.name}${breakfast && !customPlan.breakfastMeals ? ' + Breakfast' : ''}`
+      : isBasic
+        ? 'Basic Plan (12 Meals)'
+        : isFull
+          ? 'Complete Plan'
+          : isLunchAndDinner
+            ? (breakfast ? 'Lunch and Dinner + Breakfast' : 'Lunch and Dinner Plan')
+            : isDinner
+              ? (breakfast ? 'Dinner + Breakfast' : 'Dinner Plan')
+              : (breakfast ? 'Lunch + Breakfast' : 'Lunch Plan');
 
-    let planPrice = isFull
-      ? 5999
-      : isLunchAndDinner
-        ? (breakfast ? 6019 : 4399)
-        : isDinner
-          ? (breakfast ? 4120 : 2500)
-          : (breakfast ? 3719 : 2099);
+    const planPrice = customPlan
+      ? customPlan.price + (breakfast && !customPlan.breakfastMeals ? 1620 : 0)
+      : isBasic
+        ? 1080
+        : isFull
+          ? 5999
+          : isLunchAndDinner
+            ? (breakfast ? 6019 : 4399)
+            : isDinner
+              ? (breakfast ? 4120 : 2500)
+              : (breakfast ? 3719 : 2099);
+
+    const resolvedMealType: 'lunch' | 'dinner' | 'both' = resolvedCustom
+      ? resolvedCustom.mealType
+      : isBasic
+        ? (body.mealSlot === 'dinner' ? 'dinner' : 'lunch')
+        : (isFull || isLunchAndDinner)
+          ? 'both'
+          : isDinner
+            ? 'dinner'
+            : 'lunch';
 
     // 1. Link or Create customer account if email provided
     let userId = `offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -116,7 +170,7 @@ export async function POST(req: NextRequest) {
     // 2. Create subscription record
     const sub = await createSubscription({
       userId,
-      planId: `plan-${bPlan}${breakfast ? '-breakfast' : ''}`,
+      planId: customPlan?.id || `plan-${bPlan}${breakfast ? '-breakfast' : ''}`,
       planName,
       planPrice,
       basePlan: bPlan,
@@ -142,7 +196,7 @@ export async function POST(req: NextRequest) {
       breakfastUsedMeals: 0,
       breakfastSkippedMeals: 0,
       breakfastTransferredMeals: 0,
-      mealType: (isFull || isLunchAndDinner) ? 'both' : isDinner ? 'dinner' : 'lunch',
+      mealType: resolvedMealType,
       deliveryPreference: (deliveryType && deliveryType.toLowerCase().includes('door')) ? 'doorstep' : 'gate',
       discountPercentage: 10,
       customerName,
@@ -177,7 +231,7 @@ export async function POST(req: NextRequest) {
         planName,
         planPrice,
         totalMeals,
-        mealType: (isFull || isLunchAndDinner) ? 'both' : isDinner ? 'dinner' : 'lunch',
+        mealType: resolvedMealType,
         startDate,
         endDate: end,
         validityDays,

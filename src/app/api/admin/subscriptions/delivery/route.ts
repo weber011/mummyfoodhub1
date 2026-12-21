@@ -36,7 +36,13 @@ export async function POST(req: NextRequest) {
       });
 
       if (!result.subscription) {
-        return NextResponse.json({ error: 'Subscription not found.' }, { status: 404 });
+        return NextResponse.json({ error: result.error || 'Subscription not found.' }, { status: 404 });
+      }
+      if (result.error) {
+        return NextResponse.json(
+          { error: result.error, locked: result.locked, limitReached: result.limitReached },
+          { status: result.statusCode || 400 }
+        );
       }
 
       if (notifyCustomer && targetCount > 0 && result.subscription.customerEmail) {
