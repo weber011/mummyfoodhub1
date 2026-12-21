@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 // Import the fallback static JSON so the site doesn't break while loading
 import defaultSiteData from "../../public/data/site.json";
+import { normalizeLiveSiteData } from "@/lib/plans";
 
 type SiteContextType = {
   siteData: typeof defaultSiteData;
@@ -19,11 +20,12 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Fetch live data from KV
-    fetch('/api/admin')
+    // Fetch live data from KV with no-store so newly deployed plans/templates show immediately
+    fetch('/api/admin', { cache: 'no-store' })
       .then((res) => res.json())
-      .then((data) => {
-        if (data && data.hero) {
+      .then((raw) => {
+        if (raw && raw.hero) {
+          const data = normalizeLiveSiteData(raw);
           try {
             // Rollover logic based on menuDate
             const istDateStr = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });

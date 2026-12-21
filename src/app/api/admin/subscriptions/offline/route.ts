@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
     }
 
     const siteData = await redisGet<any>('siteData');
-    const canonicalPlans = getCanonicalPlans(siteData?.subscriptionPlans);
+    const canonicalPlans = getCanonicalPlans(siteData?.subscriptionPlans, siteData?.plansSeedVersion);
     const customPlan = body.planId ? canonicalPlans.find((p) => p.id === body.planId) : undefined;
 
     const bPlan: BasePlanType =

@@ -2618,7 +2618,7 @@ export default function AdminPage() {
                     Select Subscription Plan *
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {getCanonicalPlans(data?.subscriptionPlans).map((bp: any) => (
+                    {getCanonicalPlans(data?.subscriptionPlans, data?.plansSeedVersion).map((bp: any) => (
                       <button
                         key={bp.id}
                         type="button"

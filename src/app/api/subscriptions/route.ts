@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
     }
 
     const siteData = await redisGet<any>('siteData');
-    const availablePlans = getCanonicalPlans(siteData?.subscriptionPlans);
+    const availablePlans = getCanonicalPlans(siteData?.subscriptionPlans, siteData?.plansSeedVersion);
     const matchedPlan = availablePlans.find((p) => p.id === planId);
     const ent = resolvePlanEntitlements({
       ...(matchedPlan || {}),

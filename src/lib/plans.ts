@@ -143,11 +143,92 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
   },
 ];
 
-export function getCanonicalPlans(storedPlans?: SubscriptionPlan[] | null): SubscriptionPlan[] {
+export const CURRENT_PLANS_SCHEMA_VERSION = 2;
+
+export function getCanonicalPlans(
+  storedPlans?: SubscriptionPlan[] | null,
+  plansSeedVersion?: number
+): SubscriptionPlan[] {
   if (!Array.isArray(storedPlans) || storedPlans.length === 0) {
     return DEFAULT_SUBSCRIPTION_PLANS;
   }
-  return storedPlans.filter((p) => p && p.isActive !== false);
+
+  let plans = storedPlans;
+  // Auto-upgrade legacy production siteData that predates the Basic 12-Meal Plan (v2)
+  if ((plansSeedVersion ?? 0) < CURRENT_PLANS_SCHEMA_VERSION) {
+    const hasBasic = plans.some(
+      (p) => p?.id === 'plan-basic-12' || (p?.name || '').toLowerCase().includes('basic')
+    );
+    const basicPlan = DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.id === 'plan-basic-12')!;
+    plans = hasBasic ? plans : [basicPlan, ...plans];
+  }
+
+  return plans.filter((p) => p && p.isActive !== false);
+}
+
+export function formatSavingsBadge(savings?: string | number | null): string {
+  const raw = String(savings ?? '').trim();
+  if (!raw) return '';
+  if (raw.includes('₹') || raw.includes('%')) return raw;
+  if (/^(rs\.?|inr)\s*/i.test(raw)) {
+    return '₹' + raw.replace(/^(rs\.?|inr)\s*/i, '');
+  }
+  if (/^\d/.test(raw)) return `₹${raw}`;
+  return raw;
+}
+
+/**
+ * Normalizes siteData returned by /api/admin so live Upstash Redis records saved before
+ * v2 automatically include the Basic 12-Meal Plan, emailTemplates, and termsContent.
+ */
+export function normalizeLiveSiteData(siteData: any): any {
+  if (!siteData || typeof siteData !== 'object') return siteData;
+
+  let plans: any[] = Array.isArray(siteData.subscriptionPlans)
+    ? [...siteData.subscriptionPlans]
+    : [];
+
+  if (plans.length === 0) {
+    plans = [...DEFAULT_SUBSCRIPTION_PLANS];
+  } else if ((siteData.plansSeedVersion ?? 0) < CURRENT_PLANS_SCHEMA_VERSION) {
+    const hasBasic = plans.some(
+      (p) => p?.id === 'plan-basic-12' || (p?.name || '').toLowerCase().includes('basic')
+    );
+    if (!hasBasic) {
+      const basicPlan = DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.id === 'plan-basic-12')!;
+      plans.unshift(basicPlan);
+    }
+    // Backfill missing canonical metadata (validityDays, totalMeals, basePlan) onto legacy plans
+    plans = plans.map((p) => {
+      const def = DEFAULT_SUBSCRIPTION_PLANS.find(
+        (d) => d.id === p.id || d.name.toLowerCase() === (p.name || '').toLowerCase()
+      );
+      const baseMerged = def
+        ? { ...def, ...p, validityDays: p.validityDays ?? def.validityDays, totalMeals: p.totalMeals ?? def.totalMeals, basePlan: p.basePlan ?? def.basePlan, mealType: p.mealType ?? def.mealType }
+        : { ...p };
+      if (baseMerged.savings) {
+        baseMerged.savings = formatSavingsBadge(baseMerged.savings);
+      }
+      return baseMerged;
+    });
+  } else {
+    plans = plans.map((p) =>
+      p?.savings ? { ...p, savings: formatSavingsBadge(p.savings) } : p
+    );
+  }
+
+  return {
+    ...siteData,
+    subscriptionPlans: plans,
+    emailTemplates: {
+      ...DEFAULT_EMAIL_TEMPLATES,
+      ...(siteData.emailTemplates || {}),
+    },
+    termsContent: {
+      ...DEFAULT_TERMS_CONTENT,
+      ...(siteData.termsContent || {}),
+    },
+  };
 }
 
 /**

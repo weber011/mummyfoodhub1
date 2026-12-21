@@ -12,12 +12,15 @@ import Link from "next/link";
 import { useSiteData } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 import { SECTOR_OPTIONS } from "@/lib/delivery-locations";
-import { getCanonicalPlans, DEFAULT_TERMS_CONTENT, resolvePlanEntitlements } from "@/lib/plans";
+import { getCanonicalPlans, DEFAULT_TERMS_CONTENT, resolvePlanEntitlements, formatSavingsBadge } from "@/lib/plans";
 
 export default function SubscriptionPage() {
   const { siteData } = useSiteData();
   const { user } = useAuth();
-  const plans = getCanonicalPlans((siteData as any)?.subscriptionPlans);
+  const plans = getCanonicalPlans(
+    (siteData as any)?.subscriptionPlans,
+    (siteData as any)?.plansSeedVersion
+  );
   const dynamicSubTerms = ((siteData as any)?.termsContent?.subscriptionsTerms || DEFAULT_TERMS_CONTENT.subscriptionsTerms)
     .split("\n")
     .filter(Boolean);
@@ -211,7 +214,7 @@ export default function SubscriptionPage() {
               <div className="min-h-[26px] flex justify-end mb-2">
                 {plan.savings ? (
                   <span className="bg-secondary text-white px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap">
-                    Save {plan.savings}
+                    Save {formatSavingsBadge(plan.savings)}
                   </span>
                 ) : null}
               </div>

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { CURRENT_PLANS_SCHEMA_VERSION, normalizeLiveSiteData } from '@/lib/plans';
+
+export const dynamic = 'force-dynamic';
 
 const ADMIN_USER = 'mummyfoodhubnoida';
 const ADMIN_PASS = 'webbybuilderranchi';
@@ -95,7 +98,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const result = await dbSet('siteData', data);
+    const normalizedToSave = {
+      ...data,
+      plansSeedVersion: data?.plansSeedVersion ?? CURRENT_PLANS_SCHEMA_VERSION,
+    };
+
+    const result = await dbSet('siteData', normalizedToSave);
     if (!result.ok) {
       return NextResponse.json({ success: false, error: 'Failed to save. Check database connection in Vercel Storage.' }, { status: 500 });
     }
@@ -108,11 +116,12 @@ export async function POST(req: NextRequest) {
 
 export async function GET() {
   try {
-    const data = await dbGet('siteData');
-    if (!data) {
+    const rawData = await dbGet('siteData');
+    if (!rawData) {
       return NextResponse.json({ error: 'No data found' }, { status: 404 });
     }
-    return NextResponse.json(data);
+    const data = normalizeLiveSiteData(rawData);
+    return NextResponse.json(data, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e: any) {
     return NextResponse.json({ error: 'Failed to load: ' + e.message }, { status: 500 });
   }

@@ -1,7 +1,7 @@
 "use client";
 
 import { Plus, Trash2, ToggleLeft, ToggleRight, RotateCcw, CreditCard } from "lucide-react";
-import { DEFAULT_SUBSCRIPTION_PLANS } from "@/lib/plans";
+import { CURRENT_PLANS_SCHEMA_VERSION, DEFAULT_SUBSCRIPTION_PLANS, normalizeLiveSiteData } from "@/lib/plans";
 import toast from "react-hot-toast";
 
 export function SubscriptionPlansTab({
@@ -11,19 +11,17 @@ export function SubscriptionPlansTab({
   data: any;
   setData: (fn: (prev: any) => any) => void;
 }) {
-  const plans: any[] =
-    Array.isArray(data.subscriptionPlans) && data.subscriptionPlans.length > 0
-      ? data.subscriptionPlans
-      : DEFAULT_SUBSCRIPTION_PLANS;
+  const normalized = normalizeLiveSiteData(data);
+  const plans: any[] = Array.isArray(normalized?.subscriptionPlans)
+    ? normalized.subscriptionPlans
+    : DEFAULT_SUBSCRIPTION_PLANS;
 
   const updatePlanField = (idx: number, key: string, val: any) => {
     setData((d: any) => {
-      const current =
-        Array.isArray(d.subscriptionPlans) && d.subscriptionPlans.length > 0
-          ? [...d.subscriptionPlans]
-          : [...DEFAULT_SUBSCRIPTION_PLANS];
+      const base = normalizeLiveSiteData(d);
+      const current = [...(base?.subscriptionPlans || DEFAULT_SUBSCRIPTION_PLANS)];
       current[idx] = { ...current[idx], [key]: val };
-      return { ...d, subscriptionPlans: current };
+      return { ...d, subscriptionPlans: current, plansSeedVersion: CURRENT_PLANS_SCHEMA_VERSION };
     });
   };
 
@@ -48,26 +46,30 @@ export function SubscriptionPlansTab({
       features: ["15 Homemade Meals", "30 Days Full Validity", "Free Delivery within 4 KM"],
     };
     setData((d: any) => {
-      const current =
-        Array.isArray(d.subscriptionPlans) && d.subscriptionPlans.length > 0
-          ? [...d.subscriptionPlans]
-          : [...DEFAULT_SUBSCRIPTION_PLANS];
-      return { ...d, subscriptionPlans: [...current, newPlan] };
+      const base = normalizeLiveSiteData(d);
+      const current = [...(base?.subscriptionPlans || DEFAULT_SUBSCRIPTION_PLANS)];
+      return { ...d, subscriptionPlans: [...current, newPlan], plansSeedVersion: CURRENT_PLANS_SCHEMA_VERSION };
     });
   };
 
   const removePlan = (idx: number) => {
     setData((d: any) => {
-      const current =
-        Array.isArray(d.subscriptionPlans) && d.subscriptionPlans.length > 0
-          ? [...d.subscriptionPlans]
-          : [...DEFAULT_SUBSCRIPTION_PLANS];
-      return { ...d, subscriptionPlans: current.filter((_: any, i: number) => i !== idx) };
+      const base = normalizeLiveSiteData(d);
+      const current = [...(base?.subscriptionPlans || DEFAULT_SUBSCRIPTION_PLANS)];
+      return {
+        ...d,
+        subscriptionPlans: current.filter((_: any, i: number) => i !== idx),
+        plansSeedVersion: CURRENT_PLANS_SCHEMA_VERSION,
+      };
     });
   };
 
   const loadDefaults = () => {
-    setData((d: any) => ({ ...d, subscriptionPlans: [...DEFAULT_SUBSCRIPTION_PLANS] }));
+    setData((d: any) => ({
+      ...d,
+      subscriptionPlans: [...DEFAULT_SUBSCRIPTION_PLANS],
+      plansSeedVersion: CURRENT_PLANS_SCHEMA_VERSION,
+    }));
     toast.success("Loaded canonical plans (incl. Basic 12 Meals ₹1,080). Click Save Changes to persist!");
   };
 
