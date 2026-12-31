@@ -1,0 +1,53 @@
+{
+  "expo": {
+    "name": "MummyFood Order Desk",
+    "slug": "mummyfood-admin-app",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FDFBF7"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mummyfoodhub.admindesk"
+    },
+    "android": {
+      "package": "com.mummyfoodhub.admindesk",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "backgroundColor": "#FDFBF7",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-audio",
+      "expo-sharing",
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#E0532A",
+          "defaultChannel": "MUMMYFOOD_NEW_ORDERS",
+          "sounds": [
+            "./assets/sounds/order_alert.wav"
+          ]
+        }
+      ]
+    ]
+  }
+}

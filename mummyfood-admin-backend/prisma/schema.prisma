@@ -1,0 +1,395 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminOrderStatus {
+  NEW
+  ACCEPTED
+  REJECTED
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  DELIVERED
+}
+
+enum OrderType {
+  regular
+  subscription
+}
+
+enum SubscriptionStatus {
+  pending
+  active
+  paused
+  expired
+  cancelled
+}
+
+model Admin {
+  id             String         @id @default(cuid())
+  username       String         @unique
+  passwordHash   String
+  displayName    String         @default("MummyFood Owner")
+  failedAttempts Int            @default(0)
+  lockedUntil    DateTime?
+  lastLoginAt    DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  sessions       AdminSession[]
+  deviceTokens   DeviceToken[]
+  auditLogs      AuditLog[]
+
+  @@map("admins")
+}
+
+model AdminSession {
+  id         String    @id @default(cuid())
+  adminId    String
+  tokenHash  String    @unique
+  deviceInfo String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  admin      Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, revokedAt])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
+
+model Customer {
+  id              String         @id @default(cuid())
+  externalUserId  String?        @unique
+  name            String
+  phone           String
+  email           String?
+  address         String?
+  sector          String?
+  locality        String?
+  latitude        Float?
+  longitude       Float?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  orders          Order[]
+  subscriptions   Subscription[]
+
+  @@index([phone])
+  @@index([email])
+  @@index([sector])
+  @@map("customers")
+}
+
+model Order {
+  id                    String               @id @default(cuid())
+  externalOrderId       String               @unique
+  orderNumber           String               @unique
+  customerId            String?
+  customerName          String
+  customerPhone         String
+  customerEmail         String?
+  deliveryAddress       String
+  sector                String               @default("Unknown")
+  locality              String?
+  landmark              String?
+  latitude              Float?
+  longitude             Float?
+  distanceKm            Float?
+  directionFromKitchen  String               @default("Unverified")
+  locationVerified      Boolean              @default(false)
+  specialInstructions   String?
+  preferredDeliveryTime String               @default("")
+  deliverySlot          String?
+  orderType             OrderType            @default(regular)
+  subscriptionRef       String?
+  status                AdminOrderStatus     @default(NEW)
+  websiteStatus         String               @default("pending")
+  paymentMethod         String               @default("")
+  paymentStatus         String               @default("pending")
+  utr                   String?
+  rawPayload            Json
+  acknowledgedAt        DateTime?
+  deliveredAt           DateTime?
+  rejectedAt            DateTime?
+  orderCreatedAt        DateTime
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  customer              Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items                 OrderItem[]
+  statusHistory         OrderStatusHistory[]
+  notifications         Notification[]
+
+  @@index([status, orderCreatedAt(sort: Desc)])
+  @@index([orderCreatedAt(sort: Desc)])
+  @@index([sector])
+  @@index([directionFromKitchen])
+  @@index([customerPhone])
+  @@index([orderType])
+  @@map("orders")
+}
+
+model OrderItem {
+  id             String   @id @default(cuid())
+  orderId        String
+  externalItemId String?
+  title          String
+  quantity       Int
+  extras         Json?
+
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model SubscriptionPlan {
+  id             String   @id @default(cuid())
+  externalPlanId String   @unique
+  name           String
+  price          Float
+  durationLabel  String
+  basePlan       String?
+  mealType       String?
+  totalMeals     Int      @default(0)
+  lunchMeals     Int      @default(0)
+  dinnerMeals    Int      @default(0)
+  breakfastMeals Int      @default(0)
+  validityDays   Int      @default(30)
+  isActive       Boolean  @default(true)
+  rawPayload     Json
+  syncedAt       DateTime @default(now())
+
+  @@map("subscription_plans")
+}
+
+model Subscription {
+  id                      String              @id @default(cuid())
+  externalSubId           String              @unique
+  customerId              String?
+  externalUserId          String
+  planId                  String
+  planName                String
+  planPrice               Float?
+  basePlan                String?
+  mealType                String?
+  status                  SubscriptionStatus  @default(active)
+  startDate               String
+  endDate                 String
+  renewalDate             String?
+  validityDays            Int?
+  totalMeals              Int                 @default(0)
+  usedMeals               Int                 @default(0)
+  skippedMeals            Int                 @default(0)
+  transferredMeals        Int                 @default(0)
+  expiredMeals            Int                 @default(0)
+  lunchTotalMeals         Int                 @default(0)
+  lunchUsedMeals          Int                 @default(0)
+  dinnerTotalMeals        Int                 @default(0)
+  dinnerUsedMeals         Int                 @default(0)
+  breakfastTotalMeals     Int                 @default(0)
+  breakfastUsedMeals      Int                 @default(0)
+  customerName            String?
+  customerPhone           String?
+  customerEmail           String?
+  address                 String?
+  sector                  String?
+  landmark                String?
+  deliveryType            String?
+  deliveryTime            String?
+  deliveryPreference      String?
+  deliveryInstructions    String?
+  separateAddresses       Boolean             @default(false)
+  breakfastDelivery       Json?
+  lunchDelivery           Json?
+  dinnerDelivery          Json?
+  dailyDeliveryMap        Json?
+  dailyDeliveryTimestamps Json?
+  monthlySpecialEdits     Json?
+  paymentStatus           String?
+  paymentMethod           String?
+  isOffline               Boolean             @default(false)
+  rawPayload              Json
+  syncedAt                DateTime            @default(now())
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
+
+  customer                Customer?           @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  dailyOrders             SubscriptionOrder[]
+
+  @@index([status, endDate])
+  @@index([customerPhone])
+  @@index([externalUserId])
+  @@map("subscriptions")
+}
+
+model SubscriptionRequest {
+  id             String   @id @default(cuid())
+  externalReqId  String   @unique
+  externalUserId String
+  customerName   String
+  customerEmail  String
+  customerPhone  String
+  planId         String
+  planName       String
+  planPrice      Float?
+  status         String   @default("pending")
+  address        String
+  sector         String
+  mealType       String?
+  deliveryTime   String?
+  utr            String?
+  notes          String?
+  rawPayload     Json
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status, createdAt(sort: Desc)])
+  @@map("subscription_requests")
+}
+
+model SubscriptionOrder {
+  id                  String        @id @default(cuid())
+  externalMealId      String        @unique
+  subscriptionId      String?
+  externalSubId       String
+  externalUserId      String
+  scheduledDate       String
+  mealType            String
+  status              String        @default("scheduled")
+  menu                String?
+  quantity            Int           @default(1)
+  customerName        String?
+  customerPhone       String?
+  deliveryAddress     String?
+  sector              String?
+  deliveryPreference  String?
+  deliveryTime        String?
+  specialInstructions String?
+  thaliCustomization  Json?
+  fulfilledAt         DateTime?
+  rawPayload          Json
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  subscription        Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([scheduledDate, mealType])
+  @@index([externalSubId, scheduledDate])
+  @@index([status])
+  @@map("subscription_orders")
+}
+
+model OrderStatusHistory {
+  id              String           @id @default(cuid())
+  orderId         String
+  fromStatus      AdminOrderStatus?
+  toStatus        AdminOrderStatus
+  websiteStatus   String?
+  actorAdminId    String?
+  actorName       String
+  note            String?
+  syncedToWebsite Boolean          @default(false)
+  createdAt       DateTime         @default(now())
+
+  order           Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
+}
+
+model Notification {
+  id             String    @id @default(cuid())
+  orderId        String
+  type           String    @default("NEW_ORDER")
+  channel        String    @default("MUMMYFOOD_NEW_ORDERS")
+  title          String
+  body           String
+  payload        Json
+  attemptCount   Int       @default(0)
+  status         String    @default("queued")
+  errorMessage   String?
+  sentAt         DateTime?
+  acknowledgedAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  order          Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, status])
+  @@map("notifications")
+}
+
+model DeviceToken {
+  id         String   @id @default(cuid())
+  adminId    String
+  fcmToken   String   @unique
+  platform   String   @default("android")
+  deviceName String?
+  appVersion String?
+  isActive   Boolean  @default(true)
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  admin      Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, isActive])
+  @@map("device_tokens")
+}
+
+model SyncLog {
+  id           String   @id @default(cuid())
+  workerName   String
+  entityType   String
+  status       String
+  itemsScanned Int      @default(0)
+  itemsSynced  Int      @default(0)
+  checkpoint   String?
+  durationMs   Int      @default(0)
+  errorMessage String?
+  startedAt    DateTime @default(now())
+  finishedAt   DateTime @default(now())
+
+  @@index([workerName, entityType, startedAt(sort: Desc)])
+  @@map("sync_logs")
+}
+
+model BusinessSetting {
+  id                      String   @id @default(cuid())
+  key                     String   @unique @default("default")
+  deliveryOpen            Boolean  @default(true)
+  deliverySyncedToWebsite Boolean  @default(false)
+  repeatAlertIntervalSec  Int      @default(8)
+  soundEnabled            Boolean  @default(true)
+  vibrationEnabled        Boolean  @default(true)
+  kitchenLat              Float    @default(28.5357)
+  kitchenLng              Float    @default(77.3926)
+  kitchenLabel            String   @default("Sector 106, Noida, UP")
+  updatedBy               String?
+  updatedAt               DateTime @updatedAt
+
+  @@map("business_settings")
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  adminId       String?
+  adminUsername String?
+  action        String
+  targetType    String?
+  targetId      String?
+  details       Json?
+  ipAddress     String?
+  createdAt     DateTime @default(now())
+
+  admin         Admin?   @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([action, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}

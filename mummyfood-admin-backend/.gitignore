@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+backups/
+*.sql
+!prisma/migrations/**/*.sql
+*.dump
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+.neon

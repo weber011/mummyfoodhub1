@@ -1,0 +1,49 @@
+services:
+  - type: web
+    name: mummyfood-admin-backend
+    runtime: node
+    plan: starter
+    region: singapore
+    rootDir: mummyfood-admin-backend
+    buildCommand: npm run render:build
+    startCommand: npm run render:start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        value: https://www.mummyfoodhub.online,https://mummyfoodhub.online
+      - key: WEBSITE_BASE_URL
+        value: https://www.mummyfoodhub.online
+      - key: REDIS_POLL_INTERVAL_MS
+        value: "3000"
+      - key: ENABLE_EMBEDDED_WORKER
+        value: "true"
+      - key: KITCHEN_LAT
+        value: "28.5357"
+      - key: KITCHEN_LNG
+        value: "77.3926"
+      - key: KITCHEN_LABEL
+        value: Sector 106, Noida, UP
+      - key: DEFAULT_REPEAT_ALERT_INTERVAL_SEC
+        value: "8"
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_INITIAL_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: WEBSITE_ADMIN_USER
+        sync: false
+      - key: WEBSITE_ADMIN_PASS
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_READONLY_TOKEN
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
