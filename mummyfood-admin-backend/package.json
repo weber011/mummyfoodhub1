@@ -13,6 +13,7 @@
     "start": "node dist/index.js",
     "render:build": "npm install --include=dev && npx prisma generate && npm run build",
     "render:start": "npx prisma migrate deploy && npm start",
+    "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
     "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
@@ -33,6 +34,7 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "pdfkit": "^0.17.2",
+    "prisma": "^6.19.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -42,7 +44,6 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.15.30",
     "@types/pdfkit": "^0.17.2",
-    "prisma": "^6.19.0",
     "tsx": "^4.21.0",
     "typescript": "^5.8.3"
   }

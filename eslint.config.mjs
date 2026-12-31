@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "mummyfood-admin-app/**",
+    "mummyfood-admin-backend/**",
   ]),
 ]);
 
